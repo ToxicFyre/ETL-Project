@@ -1,0 +1,29 @@
+{
+  "_comment": "Branch (sucursal) configuration file",
+  "_description": "This file maps branch names to their POS codes and validity periods.",
+  "_format": {
+    "BranchName": {
+      "code": "POS numeric code (string)",
+      "valid_from": "Start date in ISO format (YYYY-MM-DD) or null",
+      "valid_to": "End date in ISO format (YYYY-MM-DD) or null (null = still active)"
+    }
+  },
+  "_notes": [
+    "Branch names with _OLD suffix represent historical codes that are no longer active",
+    "The pipeline automatically uses the correct code based on the date range being processed",
+    "null for valid_from means no start limit (code valid from beginning of data)",
+    "null for valid_to means code is still active (open-ended)"
+  ],
+  
+  "ExampleBranch": {
+    "code": "1234",
+    "valid_from": "2024-01-01",
+    "valid_to": null
+  },
+  "ExampleBranch_OLD": {
+    "code": "5678",
+    "valid_from": "2022-01-01",
+    "valid_to": "2023-12-31"
+  }
+}
+

@@ -1,0 +1,21 @@
+__pycache__/
+*.pyc
+
+.env
+utils/secrets.env
+utils/pos.json
+
+data/a_raw/
+data/b_clean/
+data/c_processed/
+
+.venv/
+venv/
+env/
+
+# Ignore all CSV and Excel files
+*.csv
+*.CSV
+*.xlsx
+*.XLSX
+*.pkl

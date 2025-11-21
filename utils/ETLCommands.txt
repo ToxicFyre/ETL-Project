@@ -1,0 +1,14 @@
+# Get keys from secrets.env first. (Backup in \OneDrive\Personal\Programming Projects (Archive)\HTTP Extract POS Reports\Main ETL Project\utils)
+export WS_SUCURSALES=sucursales.json 
+
+python3 HTTP_extraction.py --report Detail --sucursal "Kavia" --start 2025-09-22 --end 2025-09-28 --outdir ./downloads-09-22
+python3 HTTP_extraction.py --report Detail --sucursal "Punto Valle" --start 2025-09-22 --end 2025-09-28 --outdir ./downloads-09-22
+python3 HTTP_extraction.py --report Detail --sucursal "QIN" --start 2025-09-22 --end 2025-09-28 --outdir ./downloads-09-22
+python3 HTTP_extraction.py --report Detail --sucursal "Zambrano" --start 2025-09-22 --end 2025-09-28 --outdir ./downloads-09-22
+python3 HTTP_extraction.py --report Detail --sucursal "Carreta" --start 2025-09-22 --end 2025-09-28 --outdir ./downloads-09-22
+python3 HTTP_extraction.py --report Detail --sucursal "Nativa" --start 2025-09-22 --end 2025-09-28 --outdir ./downloads-09-22
+python3 HTTP_extraction.py --report Detail --sucursal "CrediClub" --start 2025-09-22 --end 2025-09-28 --outdir ./downloads-09-22
+
+python3 pos_excel_sales_details_cleaner.py --input-dir ./downloads-09-22 --recursive --outdir ./csv
+
+python3 aggregate_sales_details_by_group.py --input-dir ./csv -o Aggregate.csv

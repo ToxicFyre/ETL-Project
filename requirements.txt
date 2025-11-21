@@ -1,0 +1,35 @@
+# ============================================================================
+# POS ETL & Forecasting Pipeline - Python Dependencies
+# ============================================================================
+# This file lists all Python packages required for the project.
+# Install with: pip install -r requirements.txt
+#
+# Version constraints use >= to allow newer compatible versions while
+# ensuring minimum required functionality.
+# ============================================================================
+
+# Core data stack
+# pandas: Data manipulation and analysis (DataFrames, CSV/Excel I/O)
+# numpy: Numerical computing (arrays, mathematical operations)
+pandas>=2.0
+numpy>=1.24
+
+# HTTP + HTML parsing
+# requests: HTTP library for API calls to POS
+# beautifulsoup4: HTML parsing for extracting CSRF tokens and form data
+requests>=2.31
+beautifulsoup4>=4.12
+
+# Excel support for pandas
+# openpyxl: Required for reading/writing .xlsx files with pandas
+# Note: This is required since POS exports are in Excel format
+openpyxl>=3.1
+
+# Time series forecasting
+# statsmodels: Statistical models including ARIMA for payment forecasting
+# Used by pos_forecasting module for generating 7-day forecasts
+statsmodels>=0.14
+
+# Telegram notifications
+# Note: We use requests directly to call Telegram Bot API
+# python-telegram-bot is NOT required (we implement our own simple wrapper)
