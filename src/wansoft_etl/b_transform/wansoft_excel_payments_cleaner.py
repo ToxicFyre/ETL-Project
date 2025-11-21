@@ -395,28 +395,87 @@ def transform_detalle_por_forma_pago(
 
             # Extract the block B6:L? -> raw_elim.iloc[elim_header_row:, 1:12]
             elim_df = raw_elim_full.iloc[elim_header_row:, 1:12].copy()
+            logging.debug("Extracted block: %d rows, %d columns (before header processing)", len(elim_df), len(elim_df.columns))
             elim_df.columns = elim_df.iloc[0]
             elim_df = elim_df.drop(elim_df.index[0])  # drop header row
             elim_df = elim_df.dropna(how="all").reset_index(drop=True)
-            logging.debug("Extracted %d elimination records", len(elim_df))
+            logging.debug("Extracted %d elimination records (after dropping empty rows)", len(elim_df))
 
             # Normalize columns
             elim_df = elim_df.rename(
                 columns=lambda c: strip_invisibles(str(c)) if not pd.isna(c) else ""
             )
 
-            # Keep only needed columns
-            elim_df = elim_df[["Fecha de operación", "Orden"]].dropna(how="all")
+            # Log available columns before filtering (for debugging)
+            logging.debug("Available columns in elim_df: %s", list(elim_df.columns))
+            
+            # Check if "Forma de pago" or similar payment method column exists
+            payment_method_col = None
+            for col in elim_df.columns:
+                col_lower = normalize_spanish_name(str(col))
+                if "forma" in col_lower and "pago" in col_lower:
+                    payment_method_col = col
+                    logging.debug("Found payment method column: '%s' (normalized: '%s')", col, col_lower)
+                    break
+            
+            # Keep only needed columns (but preserve payment method for logging if available)
+            cols_to_keep = ["Fecha de operación", "Orden"]
+            if payment_method_col:
+                cols_to_keep.append(payment_method_col)
+            
+            elim_df = elim_df[cols_to_keep].dropna(how="all")
             logging.debug("After filtering, %d elimination records remain", len(elim_df))
 
             # Standardize types
             logging.debug("Standardizing types for elimination records...")
-            elim_df["Fecha de operación"] = elim_df["Fecha de operación"].map(to_date)
+            # Ensure datetime-like before using .dt accessor
+            elim_df["Fecha de operación"] = pd.to_datetime(
+                elim_df["Fecha de operación"].map(to_date), errors="coerce"
+            ).dt.date
             elim_df["Orden"] = elim_df["Orden"].map(_to_int_or_none)
 
+            # Log details before deduplication for debugging
+            rows_before_dedup = len(elim_df)
+            logging.debug("Before deduplication: %d records", rows_before_dedup)
+            
+            # Check for None/NaT values that might cause issues
+            null_dates = elim_df["Fecha de operación"].isna().sum()
+            null_orders = elim_df["Orden"].isna().sum()
+            logging.debug("  - Records with null dates: %d", null_dates)
+            logging.debug("  - Records with null orders: %d", null_orders)
+            
+            # Check for actual duplicates
+            duplicate_mask = elim_df.duplicated(subset=["Fecha de operación", "Orden"], keep=False)
+            duplicate_count = duplicate_mask.sum()
+            logging.debug("  - Records that are duplicates: %d", duplicate_count)
+            
+            if duplicate_count > 0:
+                logging.debug("Sample duplicate records (first 10):")
+                duplicates = elim_df[duplicate_mask].head(10)
+                for idx, row in duplicates.iterrows():
+                    payment_info = ""
+                    if payment_method_col and payment_method_col in row:
+                        payment_info = f", Forma de pago={row[payment_method_col]}"
+                    logging.debug("    Row %d: Fecha=%s, Orden=%s%s", 
+                                idx, row["Fecha de operación"], row["Orden"], payment_info)
+            
+            # Show value counts for debugging
+            if rows_before_dedup > 0:
+                logging.debug("Sample of first 5 records before deduplication:")
+                for idx, row in elim_df.head(5).iterrows():
+                    logging.debug("    Row %d: Fecha=%s (type=%s), Orden=%s (type=%s)", 
+                                idx, row["Fecha de operación"], type(row["Fecha de operación"]).__name__,
+                                row["Orden"], type(row["Orden"]).__name__)
+
             # Deduplicate possible multi-payment eliminations
+            # Remove payment method column if we kept it for logging (we only need date + order for merge)
+            if payment_method_col and payment_method_col in elim_df.columns:
+                elim_df = elim_df.drop(columns=[payment_method_col])
+            
             elim_df = elim_df.drop_duplicates(subset=["Fecha de operación", "Orden"])
-            logging.debug("After deduplication, %d unique elimination records", len(elim_df))
+            rows_after_dedup = len(elim_df)
+            logging.debug("After deduplication: %d unique elimination records (removed %d duplicates)", 
+                         rows_after_dedup, rows_before_dedup - rows_after_dedup)
 
         except Exception as e:
             logging.warning(
@@ -508,7 +567,10 @@ def transform_detalle_por_forma_pago(
         # Coerce date column, if present
         if "operating_date" in df.columns:
             logging.debug("Coercing operating_date column...")
-            df["operating_date"] = df["operating_date"].map(to_date)
+            # Ensure datetime-like before using .dt accessor
+            df["operating_date"] = pd.to_datetime(
+                df["operating_date"].map(to_date), errors="coerce"
+            ).dt.date
 
         # Filter by chunk date range if available (prevents duplicates from overlapping API responses)
         chunk_range = parse_chunk_date_range(xlsx_in)

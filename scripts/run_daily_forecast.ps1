@@ -241,7 +241,8 @@ try {
         # Display each line immediately
         Write-Host $_
         # Also capture it for error handling (use script scope to ensure variable is accessible)
-        $script:pythonOutput += $_ + "`n"
+        # Convert to string explicitly to handle ErrorRecord objects from stderr redirection
+        $script:pythonOutput += [string]$_ + "`n"
     }
     $exitCode = $LASTEXITCODE
     # Copy back to local scope for use in error handling
