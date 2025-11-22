@@ -20,6 +20,13 @@ from openpyxl.utils import get_column_letter
 
 from pos_etl import config
 from pos_etl.build_payments_dataset import build_payments_dataset
+from pos_forecasting.deposit_schedule import (
+    calculate_cash_deposit,
+    calculate_card_deposits,
+    get_dates_needed_for_cash_deposit,
+    get_dates_needed_for_card_deposit,
+    is_holiday_or_adjacent,
+)
 
 
 def is_weekday(d: date) -> bool:
@@ -36,15 +43,6 @@ def get_next_weekdays(start_date: date, count: int = 14) -> List[date]:
             weekdays.append(current)
         current += timedelta(days=1)
     return weekdays
-
-
-def is_holiday_or_adjacent(d: date, holidays: set[date]) -> bool:
-    """Check if a date is a holiday or adjacent to a holiday."""
-    return (
-        d in holidays
-        or (d - timedelta(days=1)) in holidays
-        or (d + timedelta(days=1)) in holidays
-    )
 
 
 def find_equivalent_historical_weekday(
@@ -125,149 +123,51 @@ def get_historical_dates_for_forecast(
     return historical_dates
 
 
-def calculate_cash_deposits(
-    forecast_date: date,
+def _get_value_from_historical_data(
+    target_date: date,
+    metric: str,
     historical_data: pd.DataFrame,
     historical_mapping: Dict[date, date],
     holidays: set[date],
 ) -> float:
-    """Calculate cash deposits for a given forecast date.
+    """Get value from historical data using historical mapping.
     
-    Cash deposits are batched:
-      - Monday: deposits from Fri+Sat+Sun (weekend cash)
-      - Wednesday: deposits from Mon+Tue
-      - Friday: deposits from Wed+Thu
-    
-    Calculates which dates are needed based on the forecast date,
-    then finds historical equivalents for those dates.
+    Helper function to bridge between historical_mapping approach and
+    the shared deposit calculation functions.
     
     Args:
-        forecast_date: The forecast date when deposits are made
+        target_date: Date to get value for
+        metric: Metric name (e.g., "ingreso_efectivo")
         historical_data: DataFrame with historical payment data
         historical_mapping: Mapping from forecast dates to historical dates
         holidays: Set of holiday dates
         
     Returns:
-        Total cash deposit amount
+        Sum of metric values for the historical date(s) equivalent to target_date
     """
-    weekday = forecast_date.weekday()  # 0=Monday, 4=Friday
-    
-    # First, determine which dates we need based on the forecast date
-    if weekday == 0:  # Monday: Fri+Sat+Sun
-        friday_before = forecast_date - timedelta(days=3)
-        saturday = forecast_date - timedelta(days=2)
-        sunday = forecast_date - timedelta(days=1)
-        needed_dates = [friday_before, saturday, sunday]
-    elif weekday == 2:  # Wednesday: Mon+Tue
-        monday = forecast_date - timedelta(days=2)
-        tuesday = forecast_date - timedelta(days=1)
-        needed_dates = [monday, tuesday]
-    elif weekday == 4:  # Friday: Wed+Thu
-        wednesday = forecast_date - timedelta(days=2)
-        thursday = forecast_date - timedelta(days=1)
-        needed_dates = [wednesday, thursday]
+    # Check if this date is already in the mapping (it might be a forecast date)
+    if target_date in historical_mapping:
+        hist_date = historical_mapping[target_date]
     else:
-        return 0.0  # No cash deposits on Tue/Thu
-    
-    # Now find historical equivalents for each needed date
-    hist_dates = []
-    for needed_date in needed_dates:
-        # Check if this date is already in the mapping (it might be a forecast date)
-        if needed_date in historical_mapping:
-            hist_dates.append(historical_mapping[needed_date])
+        # First check if the target date itself is available and not a holiday
+        date_exists = not historical_data[historical_data["fecha"] == target_date].empty
+        if date_exists and not is_holiday_or_adjacent(target_date, holidays):
+            # Use the date directly if it exists and is not a holiday
+            hist_date = target_date
         else:
-            # Find historical equivalent (same weekday, skipping holidays)
-            hist_equiv = find_equivalent_historical_weekday(
-                needed_date, holidays, max_weeks_back=10
+            # Only go back a week if it's a holiday or doesn't exist
+            hist_date = find_equivalent_historical_weekday(
+                target_date, holidays, max_weeks_back=10
             )
-            if hist_equiv:
-                hist_dates.append(hist_equiv)
     
-    total = 0.0
-    for hist_date in hist_dates:
-        day_data = historical_data[
-            historical_data["fecha"] == hist_date
-        ]
-        if not day_data.empty:
-            total += day_data["ingreso_efectivo"].sum()
-    return total
-
-
-def calculate_card_deposits(
-    forecast_date: date,
-    historical_data: pd.DataFrame,
-    historical_mapping: Dict[date, date],
-    holidays: set[date],
-) -> Tuple[float, float]:
-    """Calculate credit and debit deposits for a given forecast date.
+    if not hist_date:
+        return 0.0
     
-    Credit/Debit deposits: 1-day lag (next business day)
-      - Monday: deposits from previous Fri+Sat+Sun
-      - Tuesday: deposits from Monday
-      - Wednesday: deposits from Tuesday
-      - Thursday: deposits from Wednesday
-      - Friday: deposits from Thursday
+    day_data = historical_data[historical_data["fecha"] == hist_date]
+    if day_data.empty:
+        return 0.0
     
-    Calculates which dates are needed based on the forecast date,
-    then finds historical equivalents for those dates.
-    
-    Args:
-        forecast_date: The forecast date when deposits are made
-        historical_data: DataFrame with historical payment data
-        historical_mapping: Mapping from forecast dates to historical dates
-        holidays: Set of holiday dates
-    
-    Returns:
-        Tuple of (credit_deposit, debit_deposit)
-    """
-    weekday = forecast_date.weekday()  # 0=Monday, 4=Friday
-    
-    # First, determine which dates we need based on the forecast date
-    if weekday == 0:  # Monday: previous Fri+Sat+Sun
-        friday_before = forecast_date - timedelta(days=3)
-        saturday = forecast_date - timedelta(days=2)
-        sunday = forecast_date - timedelta(days=1)
-        needed_dates = [friday_before, saturday, sunday]
-    else:  # Tue-Fri: previous business day
-        prev_business_day = forecast_date - timedelta(days=1)
-        # Skip weekends
-        while prev_business_day.weekday() >= 5:
-            prev_business_day -= timedelta(days=1)
-        needed_dates = [prev_business_day]
-    
-    # Now find historical equivalents for each needed date
-    hist_dates = []
-    for needed_date in needed_dates:
-        # Check if this date is already in the mapping (it might be a forecast date)
-        if needed_date in historical_mapping:
-            hist_dates.append(historical_mapping[needed_date])
-        else:
-            # First check if the needed date itself is available and not a holiday
-            # Check if date exists in historical data and is not a holiday
-            date_exists = not historical_data[historical_data["fecha"] == needed_date].empty
-            if date_exists and not is_holiday_or_adjacent(needed_date, holidays):
-                # Use the date directly if it exists and is not a holiday
-                hist_dates.append(needed_date)
-            else:
-                # Only go back a week if it's a holiday or doesn't exist
-                hist_equiv = find_equivalent_historical_weekday(
-                    needed_date, holidays, max_weeks_back=10
-                )
-                if hist_equiv:
-                    hist_dates.append(hist_equiv)
-    
-    credit_total = 0.0
-    debit_total = 0.0
-    
-    for hist_date in hist_dates:
-        day_data = historical_data[
-            historical_data["fecha"] == hist_date
-        ]
-        if not day_data.empty:
-            credit_total += day_data["ingreso_credito"].sum()
-            debit_total += day_data["ingreso_debito"].sum()
-    
-    return credit_total, debit_total
+    return day_data[metric].sum()
 
 
 def format_date_spanish(d: date) -> str:
@@ -597,23 +497,9 @@ def get_cash_deposit_info(
     holidays: set[date],
 ) -> str:
     """Get text description of which historical dates are used for cash deposits."""
-    weekday = forecast_date.weekday()
+    needed_dates = get_dates_needed_for_cash_deposit(forecast_date)
     
-    # First, determine which dates we need based on the forecast date
-    if weekday == 0:  # Monday: Fri+Sat+Sun
-        friday_before = forecast_date - timedelta(days=3)
-        saturday = forecast_date - timedelta(days=2)
-        sunday = forecast_date - timedelta(days=1)
-        needed_dates = [friday_before, saturday, sunday]
-    elif weekday == 2:  # Wednesday: Mon+Tue
-        monday = forecast_date - timedelta(days=2)
-        tuesday = forecast_date - timedelta(days=1)
-        needed_dates = [monday, tuesday]
-    elif weekday == 4:  # Friday: Wed+Thu
-        wednesday = forecast_date - timedelta(days=2)
-        thursday = forecast_date - timedelta(days=1)
-        needed_dates = [wednesday, thursday]
-    else:
+    if not needed_dates:
         return ""
     
     # Now find historical equivalents for each needed date
@@ -647,18 +533,10 @@ def get_card_deposit_info(
 ) -> str:
     """Get text description of which historical dates are used for card deposits."""
     weekday = forecast_date.weekday()
+    needed_dates = get_dates_needed_for_card_deposit(forecast_date)
     
-    # First, determine which dates we need based on the forecast date
-    if weekday == 0:  # Monday: previous Fri+Sat+Sun
-        friday_before = forecast_date - timedelta(days=3)
-        saturday = forecast_date - timedelta(days=2)
-        sunday = forecast_date - timedelta(days=1)
-        needed_dates = [friday_before, saturday, sunday]
-    else:  # Tue-Fri: previous business day
-        prev_business_day = forecast_date - timedelta(days=1)
-        while prev_business_day.weekday() >= 5:
-            prev_business_day -= timedelta(days=1)
-        needed_dates = [prev_business_day]
+    if not needed_dates:
+        return ""
     
     # Now find historical equivalents for each needed date
     dates = []
@@ -773,27 +651,9 @@ def main() -> None:
     for forecast_date in forecast_dates:
         needed_historical_dates.add(forecast_date)
         # Add dates needed for cash deposits
-        weekday = forecast_date.weekday()
-        if weekday == 0:  # Monday: Fri+Sat+Sun
-            needed_historical_dates.add(forecast_date - timedelta(days=3))
-            needed_historical_dates.add(forecast_date - timedelta(days=2))
-            needed_historical_dates.add(forecast_date - timedelta(days=1))
-        elif weekday == 2:  # Wednesday: Mon+Tue
-            needed_historical_dates.add(forecast_date - timedelta(days=2))
-            needed_historical_dates.add(forecast_date - timedelta(days=1))
-        elif weekday == 4:  # Friday: Wed+Thu
-            needed_historical_dates.add(forecast_date - timedelta(days=2))
-            needed_historical_dates.add(forecast_date - timedelta(days=1))
+        needed_historical_dates.update(get_dates_needed_for_cash_deposit(forecast_date))
         # Add dates needed for card deposits
-        if weekday == 0:  # Monday: previous Fri+Sat+Sun
-            needed_historical_dates.add(forecast_date - timedelta(days=3))
-            needed_historical_dates.add(forecast_date - timedelta(days=2))
-            needed_historical_dates.add(forecast_date - timedelta(days=1))
-        else:  # Tue-Fri: previous business day
-            prev_business_day = forecast_date - timedelta(days=1)
-            while prev_business_day.weekday() >= 5:
-                prev_business_day -= timedelta(days=1)
-            needed_historical_dates.add(prev_business_day)
+        needed_historical_dates.update(get_dates_needed_for_card_deposit(forecast_date))
     
     # Filter historical data
     historical_data = df[df["fecha"].isin(needed_historical_dates)].copy()
@@ -809,12 +669,14 @@ def main() -> None:
         cash_info = get_cash_deposit_info(forecast_date, historical_mapping, holidays)
         card_info = get_card_deposit_info(forecast_date, historical_mapping, holidays)
         
-        cash_deposit = calculate_cash_deposits(
-            forecast_date, historical_data, historical_mapping, holidays
-        )
-        credit_deposit, debit_deposit = calculate_card_deposits(
-            forecast_date, historical_data, historical_mapping, holidays
-        )
+        # Create wrapper function for value retrieval using historical mapping
+        def get_value(target_date: date, metric: str) -> float:
+            return _get_value_from_historical_data(
+                target_date, metric, historical_data, historical_mapping, holidays
+            )
+        
+        cash_deposit = calculate_cash_deposit(forecast_date, get_value)
+        credit_deposit, debit_deposit = calculate_card_deposits(forecast_date, get_value)
         
         # Calculate commissions
         credit_commission = credit_deposit * 0.033658

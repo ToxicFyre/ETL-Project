@@ -14,7 +14,7 @@ import re
 import sys
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -28,6 +28,10 @@ if str(src_dir) not in sys.path:
 
 from pos_etl import config
 from pos_etl.build_payments_dataset import build_payments_dataset
+from pos_forecasting.deposit_schedule import (
+    calculate_cash_deposit,
+    calculate_card_deposits,
+)
 
 # Configuration
 BRANCHES = ["Zambrano", "Punto Valle", "QIN", "Kavia", "CrediClub", "Carreta", "Nativa"]
@@ -296,6 +300,74 @@ def generate_forecasts(
     return forecasts, df, last_historical_date
 
 
+def calculate_cash_flow_deposits(
+    forecast_dates: List[date],
+    daily_totals: Dict[str, Dict[date, float]],
+    historical_df: pd.DataFrame,
+    last_historical_date: date,
+) -> Dict[date, Dict[str, float]]:
+    """Calculate cash flow deposits for forecast dates using banking schedule.
+    
+    Args:
+        forecast_dates: List of forecast dates to calculate deposits for
+        daily_totals: Dictionary {metric: {date: total_value}} with forecast totals
+        historical_df: DataFrame with historical payment data
+        last_historical_date: Last date in historical data
+        
+    Returns:
+        Dictionary {deposit_date: {"efectivo": float, "credito": float, "debito": float}}
+    """
+    # Get historical data for dates before/on last_historical_date
+    historical_by_date = {}
+    for _, row in historical_df.iterrows():
+        fecha = row["fecha"].date()
+        if fecha not in historical_by_date:
+            historical_by_date[fecha] = {
+                "ingreso_efectivo": 0.0,
+                "ingreso_credito": 0.0,
+                "ingreso_debito": 0.0,
+            }
+        historical_by_date[fecha]["ingreso_efectivo"] += row.get("ingreso_efectivo", 0.0) or 0.0
+        historical_by_date[fecha]["ingreso_credito"] += row.get("ingreso_credito", 0.0) or 0.0
+        historical_by_date[fecha]["ingreso_debito"] += row.get("ingreso_debito", 0.0) or 0.0
+    
+    # Helper function to get value (historical or forecast)
+    # Missing dates are treated as zero-sale days (branch closed, holiday, etc.)
+    def get_value(target_date: date, metric: str) -> float:
+        if target_date <= last_historical_date:
+            # Use historical data - missing dates return 0.0 (branch closed)
+            return historical_by_date.get(target_date, {}).get(metric, 0.0)
+        else:
+            # Use forecast data - daily_totals now uses date keys
+            # If date not in forecast, return 0.0 (shouldn't happen, but safety)
+            return daily_totals[metric].get(target_date, 0.0)
+    
+    # Create cash flow dictionary: {deposit_date: {type: amount}}
+    cash_flow = {}
+    
+    # Calculate deposits for each day in the forecast period
+    # Note: We need to look back at dates that might be before the forecast period
+    # (e.g., Monday deposits need Fri/Sat/Sun which might be historical)
+    for forecast_date in forecast_dates:
+        # Initialize entry if needed
+        if forecast_date not in cash_flow:
+            cash_flow[forecast_date] = {"efectivo": 0.0, "credito": 0.0, "debito": 0.0}
+        
+        # Calculate cash deposit
+        cash_deposit = calculate_cash_deposit(forecast_date, get_value)
+        if cash_deposit > 0:
+            cash_flow[forecast_date]["efectivo"] += cash_deposit
+        
+        # Calculate card deposits (credit and debit)
+        credit_deposit, debit_deposit = calculate_card_deposits(forecast_date, get_value)
+        if credit_deposit > 0:
+            cash_flow[forecast_date]["credito"] += credit_deposit
+        if debit_deposit > 0:
+            cash_flow[forecast_date]["debito"] += debit_deposit
+    
+    return cash_flow
+
+
 def format_telegram_message(
     forecasts: Dict[str, Dict[str, pd.Series]],
     historical_df: pd.DataFrame,
@@ -401,139 +473,10 @@ def format_telegram_message(
     # Add Cash Flow section
     lines.append("<b>Cash Flow (Depósitos Reales):</b>")
     
-    # Calculate cash flow deposits based on actual banking schedule
-    # Cash deposits (efectivo): Batched deposits on Mon/Wed/Fri
-    #   - Monday: deposits from Fri+Sat+Sun (weekend cash)
-    #   - Wednesday: deposits from Mon+Tue
-    #   - Friday: deposits from Wed+Thu
-    # Credit/Debit deposits: 1-day lag (next business day)
-    #   - Monday: deposits from previous Fri+Sat+Sun
-    #   - Tuesday: deposits from Monday
-    #   - Wednesday: deposits from Tuesday
-    #   - Thursday: deposits from Wednesday
-    #   - Friday: deposits from Thursday
-    
-    # Get historical data for dates before/on last_historical_date
-    historical_by_date = {}
-    for _, row in historical_df.iterrows():
-        fecha = row["fecha"].date()
-        if fecha not in historical_by_date:
-            historical_by_date[fecha] = {
-                "ingreso_efectivo": 0.0,
-                "ingreso_credito": 0.0,
-                "ingreso_debito": 0.0,
-            }
-        historical_by_date[fecha]["ingreso_efectivo"] += row.get("ingreso_efectivo", 0.0) or 0.0
-        historical_by_date[fecha]["ingreso_credito"] += row.get("ingreso_credito", 0.0) or 0.0
-        historical_by_date[fecha]["ingreso_debito"] += row.get("ingreso_debito", 0.0) or 0.0
-    
-    # Helper function to get value (historical or forecast)
-    # Missing dates are treated as zero-sale days (branch closed, holiday, etc.)
-    def get_value(target_date: date, metric: str) -> float:
-        if target_date <= last_historical_date:
-            # Use historical data - missing dates return 0.0 (branch closed)
-            return historical_by_date.get(target_date, {}).get(metric, 0.0)
-        else:
-            # Use forecast data - daily_totals now uses date keys
-            # If date not in forecast, return 0.0 (shouldn't happen, but safety)
-            return daily_totals[metric].get(target_date, 0.0)
-    
-    # Create cash flow dictionary: {deposit_date: {type: amount}}
-    cash_flow = {}
-    
-    # Calculate deposits for each day in the forecast period
-    # Note: We need to look back at dates that might be before the forecast period
-    # (e.g., Monday deposits need Fri/Sat/Sun which might be historical)
-    for forecast_date in all_dates:
-        forecast_date_obj = forecast_date
-        
-        # Monday deposits: Cash from Fri+Sat+Sun, Credit/Debit from Fri+Sat+Sun
-        if forecast_date_obj.weekday() == 0:  # Monday
-            fri_date = forecast_date_obj - timedelta(days=3)
-            sat_date = forecast_date_obj - timedelta(days=2)
-            sun_date = forecast_date_obj - timedelta(days=1)
-            
-            cash_deposit = (
-                get_value(fri_date, "ingreso_efectivo") +
-                get_value(sat_date, "ingreso_efectivo") +
-                get_value(sun_date, "ingreso_efectivo")
-            )
-            credito_deposit = (
-                get_value(fri_date, "ingreso_credito") +
-                get_value(sat_date, "ingreso_credito") +
-                get_value(sun_date, "ingreso_credito")
-            )
-            debito_deposit = (
-                get_value(fri_date, "ingreso_debito") +
-                get_value(sat_date, "ingreso_debito") +
-                get_value(sun_date, "ingreso_debito")
-            )
-            
-            if forecast_date_obj not in cash_flow:
-                cash_flow[forecast_date_obj] = {"efectivo": 0.0, "credito": 0.0, "debito": 0.0}
-            cash_flow[forecast_date_obj]["efectivo"] += cash_deposit
-            cash_flow[forecast_date_obj]["credito"] += credito_deposit
-            cash_flow[forecast_date_obj]["debito"] += debito_deposit
-        
-        # Tuesday deposits: Credit/Debit from Monday
-        elif forecast_date_obj.weekday() == 1:  # Tuesday
-            mon_date = forecast_date_obj - timedelta(days=1)
-            
-            credito_deposit = get_value(mon_date, "ingreso_credito")
-            debito_deposit = get_value(mon_date, "ingreso_debito")
-            
-            if forecast_date_obj not in cash_flow:
-                cash_flow[forecast_date_obj] = {"efectivo": 0.0, "credito": 0.0, "debito": 0.0}
-            cash_flow[forecast_date_obj]["credito"] += credito_deposit
-            cash_flow[forecast_date_obj]["debito"] += debito_deposit
-        
-        # Wednesday deposits: Cash from Mon+Tue, Credit/Debit from Tuesday
-        elif forecast_date_obj.weekday() == 2:  # Wednesday
-            mon_date = forecast_date_obj - timedelta(days=2)
-            tue_date = forecast_date_obj - timedelta(days=1)
-            
-            cash_deposit = (
-                get_value(mon_date, "ingreso_efectivo") +
-                get_value(tue_date, "ingreso_efectivo")
-            )
-            credito_deposit = get_value(tue_date, "ingreso_credito")
-            debito_deposit = get_value(tue_date, "ingreso_debito")
-            
-            if forecast_date_obj not in cash_flow:
-                cash_flow[forecast_date_obj] = {"efectivo": 0.0, "credito": 0.0, "debito": 0.0}
-            cash_flow[forecast_date_obj]["efectivo"] += cash_deposit
-            cash_flow[forecast_date_obj]["credito"] += credito_deposit
-            cash_flow[forecast_date_obj]["debito"] += debito_deposit
-        
-        # Thursday deposits: Credit/Debit from Wednesday
-        elif forecast_date_obj.weekday() == 3:  # Thursday
-            wed_date = forecast_date_obj - timedelta(days=1)
-            
-            credito_deposit = get_value(wed_date, "ingreso_credito")
-            debito_deposit = get_value(wed_date, "ingreso_debito")
-            
-            if forecast_date_obj not in cash_flow:
-                cash_flow[forecast_date_obj] = {"efectivo": 0.0, "credito": 0.0, "debito": 0.0}
-            cash_flow[forecast_date_obj]["credito"] += credito_deposit
-            cash_flow[forecast_date_obj]["debito"] += debito_deposit
-        
-        # Friday deposits: Cash from Wed+Thu, Credit/Debit from Thursday
-        elif forecast_date_obj.weekday() == 4:  # Friday
-            wed_date = forecast_date_obj - timedelta(days=2)
-            thu_date = forecast_date_obj - timedelta(days=1)
-            
-            cash_deposit = (
-                get_value(wed_date, "ingreso_efectivo") +
-                get_value(thu_date, "ingreso_efectivo")
-            )
-            credito_deposit = get_value(thu_date, "ingreso_credito")
-            debito_deposit = get_value(thu_date, "ingreso_debito")
-            
-            if forecast_date_obj not in cash_flow:
-                cash_flow[forecast_date_obj] = {"efectivo": 0.0, "credito": 0.0, "debito": 0.0}
-            cash_flow[forecast_date_obj]["efectivo"] += cash_deposit
-            cash_flow[forecast_date_obj]["credito"] += credito_deposit
-            cash_flow[forecast_date_obj]["debito"] += debito_deposit
+    # Calculate cash flow deposits using shared deposit schedule functions
+    cash_flow = calculate_cash_flow_deposits(
+        all_dates, daily_totals, historical_df, last_historical_date
+    )
     
     # Format cash flow section
     for deposit_date in sorted(cash_flow.keys()):
