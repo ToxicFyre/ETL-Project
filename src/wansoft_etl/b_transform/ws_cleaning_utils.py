@@ -262,6 +262,35 @@ def remove_accents(s: str) -> str:
     """
     return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
 
+def normalize_spanish_name(s: str) -> str:
+    """Normalize a header or name for comparison.
+
+    Process:
+    1. Strip invisible characters
+    2. Remove accents using NFKD normalization
+    3. Collapse whitespace
+    4. Convert to lowercase
+
+    Args:
+        s: String to normalize.
+
+    Returns:
+        Normalized string suitable for fuzzy matching.
+
+    Examples:
+        >>> normalize_spanish_name("Forma de Pago")
+        'forma de pago'
+        >>> normalize_spanish_name("Participación del día")
+        'participacion del dia'
+    """
+    base = strip_invisibles(s or "")
+    # Remove accents
+    base = unicodedata.normalize("NFKD", base)
+    base = "".join(ch for ch in base if not unicodedata.combining(ch))
+    # Collapse whitespace + lower
+    base = re.sub(r"\s+", " ", base).strip().lower()
+    return base
+
 def to_snake(s: str) -> str:
     """Convert string to snake_case.
 

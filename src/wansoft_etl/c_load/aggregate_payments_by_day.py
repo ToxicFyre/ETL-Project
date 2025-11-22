@@ -126,9 +126,7 @@ from __future__ import annotations
 import argparse
 import csv
 import logging
-import re
 import sys
-import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -137,24 +135,12 @@ from typing import Iterable, List, Optional, Set
 import pandas as pd
 import requests
 
+from pos_etl.b_transform.ws_cleaning_utils import normalize_spanish_name
+
 
 # ------------------------------------------------------------
 # Normalization + payment-method bucketing
 # ------------------------------------------------------------
-
-def normalize_spanish_name(s: str) -> str:
-    """
-    For fuzzy matching of payment method names:
-    - remove accents
-    - collapse whitespace
-    - lower-case
-    """
-    base = str(s or "")
-    base = unicodedata.normalize("NFKD", base)
-    base = "".join(ch for ch in base if not unicodedata.combining(ch))
-    base = re.sub(r"\s+", " ", base).strip().lower()
-    return base
-
 
 def bucket_for_payment_method(method: str) -> str:
     """

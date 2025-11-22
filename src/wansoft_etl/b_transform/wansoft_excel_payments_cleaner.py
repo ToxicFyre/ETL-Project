@@ -62,6 +62,7 @@ from .ws_cleaning_utils import (
     neutralize as neutralize_formula_injection,
     to_date,
     to_float,
+    normalize_spanish_name,
 )
 
 # --------------------------------------------------------------------
@@ -95,23 +96,6 @@ def detect_header_row(
             return i
     # Fallback: first row
     return 0
-
-
-def normalize_spanish_name(s: str) -> str:
-    """
-    Normalize a header for comparison:
-    - strip invisibles
-    - remove accents
-    - collapse whitespace
-    - lower-case
-    """
-    base = strip_invisibles(s or "")
-    # Remove accents
-    base = unicodedata.normalize("NFKD", base)
-    base = "".join(ch for ch in base if not unicodedata.combining(ch))
-    # Collapse whitespace + lower
-    base = re.sub(r"\s+", " ", base).strip().lower()
-    return base
 
 
 def _to_int_or_none(x):
