@@ -459,9 +459,15 @@ if ($PipelineMode -in @("Payments", "Both")) {
                 $k++
                 log "  [$k/$($files.Count)] Cleaning $($f.Name)"
 
-                & $PythonExe -m pos_etl.b_transform.pos_excel_payments_cleaner `
-                    --input  "$($f.FullName)" `
-                    --outdir "$CleanPaymentsDir"
+                $cleanerArgs = @(
+                    "-m", "pos_etl.b_transform.pos_excel_payments_cleaner",
+                    "--input", "$($f.FullName)",
+                    "--outdir", "$CleanPaymentsDir"
+                )
+                if ($Verbose) {
+                    $cleanerArgs += "--verbose"
+                }
+                & $PythonExe $cleanerArgs
             }
         }
 

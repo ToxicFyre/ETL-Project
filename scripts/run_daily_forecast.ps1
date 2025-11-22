@@ -117,7 +117,7 @@ $PythonExe = "python"
 # Set to "true" (case-insensitive) to enable --verbose flag
 # Can also be set via environment variable FORECAST_VERBOSE
 if (-not $env:FORECAST_VERBOSE) {
-    $env:FORECAST_VERBOSE = "true"  # Default to false
+    $env:FORECAST_VERBOSE = "false"  # Default to false
 }
 # ============================================================
 

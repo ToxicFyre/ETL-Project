@@ -69,13 +69,15 @@ A single CSV with one row per (sucursal, fecha):
     propinas,
     num_tickets,
     tickets_with_eliminations,
-    pct_tickets_with_eliminations
+    pct_tickets_with_eliminations,
+    is_national_holiday
 
 - Each ingreso_* column is the sum of `ticket_total` for that day and payment bucket.
 - `propinas` is the sum of `ticket_tip` for that day (all methods).
 - `num_tickets` is the count of unique tickets (order_index) for that day.
 - `tickets_with_eliminations` is the count of unique tickets that had eliminations associated with them.
 - `pct_tickets_with_eliminations` is the percentage of tickets with eliminations (tickets_with_eliminations / num_tickets * 100), rounded to 2 decimal places. Returns 0.0 when num_tickets is 0.
+- `is_national_holiday` is True if the date is a Mexican national holiday, False otherwise. Holiday data is fetched from the Nager.Date Public Holiday API (https://date.nager.at/).
 
 Payment-method bucketing
 ------------------------
@@ -128,10 +130,12 @@ import re
 import sys
 import unicodedata
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Set
 
 import pandas as pd
+import requests
 
 
 # ------------------------------------------------------------
@@ -206,6 +210,100 @@ BUCKET_COLS = [
 
 
 # ------------------------------------------------------------
+# Mexican holidays API
+# ------------------------------------------------------------
+
+# Cache for holiday dates (key: year, value: set of date objects)
+_HOLIDAY_CACHE: dict[int, Set[date]] = {}
+
+
+def fetch_mexican_holidays(year: int) -> Set[date]:
+    """
+    Fetch Mexican national holidays for a given year using the Nager.Date API.
+    Uses caching to avoid redundant API calls.
+    
+    Args:
+        year: The year to fetch holidays for
+        
+    Returns:
+        A set of date objects representing Mexican national holidays
+        
+    Raises:
+        requests.RequestException: If the API request fails
+        ValueError: If the API response is invalid
+    """
+    # Check cache first
+    if year in _HOLIDAY_CACHE:
+        return _HOLIDAY_CACHE[year]
+    
+    url = f"https://date.nager.at/api/v3/PublicHolidays/{year}/MX"
+    try:
+        response = requests.get(url, timeout=10)
+        response.raise_for_status()
+        holidays_data = response.json()
+        
+        # Extract dates from the response
+        holiday_dates = set()
+        for holiday in holidays_data:
+            # API returns dates in 'YYYY-MM-DD' format
+            holiday_date = date.fromisoformat(holiday["date"])
+            holiday_dates.add(holiday_date)
+        
+        # Cache the result
+        _HOLIDAY_CACHE[year] = holiday_dates
+        logging.info("Fetched %d Mexican holidays for year %d", len(holiday_dates), year)
+        return holiday_dates
+        
+    except requests.RequestException as e:
+        logging.warning(
+            "Failed to fetch Mexican holidays for year %d: %s. "
+            "Holiday flag will be False for all dates.", year, e
+        )
+        # Return empty set on error, so holiday flag will be False
+        _HOLIDAY_CACHE[year] = set()
+        return set()
+    except (KeyError, ValueError) as e:
+        logging.warning(
+            "Invalid response format from holidays API for year %d: %s. "
+            "Holiday flag will be False for all dates.", year, e
+        )
+        _HOLIDAY_CACHE[year] = set()
+        return set()
+
+
+def get_all_mexican_holidays(df: pd.DataFrame) -> Set[date]:
+    """
+    Fetch Mexican holidays for all years present in the dataframe.
+    
+    Args:
+        df: DataFrame with 'operating_date' column
+        
+    Returns:
+        A set of all holiday dates across all years in the dataframe
+    """
+    if "operating_date" not in df.columns:
+        return set()
+    
+    # Convert to datetime if needed
+    dates = pd.to_datetime(df["operating_date"], errors="coerce")
+    dates = dates.dropna()
+    
+    if dates.empty:
+        return set()
+    
+    # Get unique years
+    years = dates.dt.year.unique()
+    
+    # Fetch holidays for all years and combine
+    all_holidays = set()
+    for year in years:
+        holidays = fetch_mexican_holidays(int(year))
+        all_holidays.update(holidays)
+    
+    return all_holidays
+
+
+# ------------------------------------------------------------
 # Core aggregation
 # ------------------------------------------------------------
 
@@ -221,7 +319,7 @@ def aggregate_payments(dfs: List[pd.DataFrame]) -> pd.DataFrame:
     """
     if not dfs:
         return pd.DataFrame(
-            columns=["sucursal", "fecha"] + BUCKET_COLS + ["propinas", "num_tickets", "tickets_with_eliminations", "pct_tickets_with_eliminations"]
+            columns=["sucursal", "fecha"] + BUCKET_COLS + ["propinas", "num_tickets", "tickets_with_eliminations", "pct_tickets_with_eliminations", "is_national_holiday"]
         )
 
     df = pd.concat(dfs, ignore_index=True)
@@ -354,11 +452,20 @@ def aggregate_payments(dfs: List[pd.DataFrame]) -> pd.DataFrame:
         result["tickets_with_eliminations"] / result["num_tickets"] * 100
     ).fillna(0.0).replace([float('inf'), -float('inf')], 0.0).round(2)
 
+    # Add Mexican national holiday flag
+    # Fetch holidays for all years present in the dataset
+    # Use the sub dataframe before aggregation to get all years efficiently
+    holiday_dates = get_all_mexican_holidays(sub)
+    # operating_date is already a date object, so we can directly compare
+    result["is_national_holiday"] = result["operating_date"].apply(
+        lambda d: d in holiday_dates if isinstance(d, date) else False
+    )
+
     # Rename date column
     result = result.rename(columns={"operating_date": "fecha"})
 
     # Order columns
-    final_cols = ["sucursal", "fecha"] + BUCKET_COLS + ["propinas", "num_tickets", "tickets_with_eliminations", "pct_tickets_with_eliminations"]
+    final_cols = ["sucursal", "fecha"] + BUCKET_COLS + ["propinas", "num_tickets", "tickets_with_eliminations", "pct_tickets_with_eliminations", "is_national_holiday"]
     result = result[final_cols].sort_values(["sucursal", "fecha"]).reset_index(drop=True)
 
     return result
