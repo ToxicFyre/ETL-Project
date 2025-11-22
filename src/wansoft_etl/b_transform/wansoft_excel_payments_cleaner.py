@@ -299,35 +299,12 @@ def transform_detalle_por_forma_pago(
     logging.info("Processing file: %s (sucursal_hint=%r)", xlsx_in, sucursal_hint)
     
     if verbose:
-        # Verbose debug prints for troubleshooting
-        print("[TRANSFORM] FUNCTION ENTRY - first line executed", flush=True)
-        sys.stdout.flush()
-        print("[TRANSFORM] About to access xlsx_in.name", flush=True)
-        sys.stdout.flush()
-        try:
-            file_name = str(xlsx_in.name)
-            print(f"[TRANSFORM] Entry: {file_name} (sucursal_hint={sucursal_hint})", flush=True)
-            sys.stdout.flush()
-        except Exception as e:
-            print(f"[TRANSFORM] ERROR accessing xlsx_in.name: {e}", flush=True)
-            sys.stdout.flush()
-            file_name = "unknown"
-        print(f"[TRANSFORM] File path: {xlsx_in}", flush=True)
-        sys.stdout.flush()
-        print("[TRANSFORM] Skipping exists() check (OneDrive compatibility)", flush=True)
-        sys.stdout.flush()
         logging.debug("Opening Excel file: %s", xlsx_in)
-        sys.stdout.flush()
-        print(f"[TRANSFORM] About to open ExcelFile: {xlsx_in.name}", flush=True)
-        sys.stdout.flush()
-        print("[TRANSFORM] Calling pd.ExcelFile() NOW", flush=True)
-        sys.stdout.flush()
     
     xls = pd.ExcelFile(xlsx_in)
     
     if verbose:
-        print(f"[TRANSFORM] ExcelFile opened successfully: {xlsx_in.name}", flush=True)
-        sys.stdout.flush()
+        logging.debug("ExcelFile opened successfully: %s", xlsx_in.name)
     try:
         logging.debug("Available sheets: %s", xls.sheet_names)
         sheet = find_sheet_case_insensitive(xls, "Detalle por forma de pago")
@@ -794,42 +771,25 @@ def parse_args() -> Args:
 
 def iter_xlsx_files(root: Path, recursive: bool, verbose: bool = False) -> Iterable[Path]:
     if verbose:
-        print(f"[ITER] Starting to find .xlsx files in: {root} (recursive={recursive})", flush=True)
+        logging.debug("Starting to find .xlsx files in: %s (recursive=%s)", root, recursive)
     if recursive:
         files = list(p for p in root.rglob("*.xlsx") if p.is_file())
         if verbose:
-            print(f"[ITER] Found {len(files)} files recursively", flush=True)
+            logging.debug("Found %d files recursively", len(files))
         yield from files
     else:
         files = list(p for p in root.glob("*.xlsx") if p.is_file())
         if verbose:
-            print(f"[ITER] Found {len(files)} files (non-recursive)", flush=True)
+            logging.debug("Found %d files (non-recursive)", len(files))
         yield from files
 
 
 def run_single(xlsx: Path, outdir: Path, sucursal_hint: Optional[str], verbose: bool = False) -> Path:
     logging.info("Processing %s (sucursal_hint=%r)", xlsx, sucursal_hint)
     
-    if verbose:
-        print(f"[PAYMENTS_CLEANER] Starting: {xlsx.name} (sucursal_hint={sucursal_hint})", flush=True)
-        sys.stdout.flush()
-        print("[PAYMENTS_CLEANER] About to call transform_detalle_por_forma_pago", flush=True)
-        sys.stdout.flush()
-        print(f"[PAYMENTS_CLEANER] xlsx type: {type(xlsx)}, xlsx value: {xlsx}", flush=True)
-        sys.stdout.flush()
-        print(f"[PAYMENTS_CLEANER] sucursal_hint type: {type(sucursal_hint)}, value: {sucursal_hint}", flush=True)
-        sys.stdout.flush()
-        print("[PAYMENTS_CLEANER] About to call transform_detalle_por_forma_pago NOW", flush=True)
-        sys.stdout.flush()
-        print("[PAYMENTS_CLEANER] Skipping exists() check (OneDrive compatibility) - will catch error on file open", flush=True)
-        sys.stdout.flush()
-    
     try:
         df = transform_detalle_por_forma_pago(xlsx, sucursal_hint=sucursal_hint, verbose=verbose)
         
-        if verbose:
-            print("[PAYMENTS_CLEANER] transform_detalle_por_forma_pago RETURNED", flush=True)
-            sys.stdout.flush()
         logging.debug("Transform completed, DataFrame shape: %d rows, %d cols", len(df), len(df.columns))
         if df.empty:
             logging.warning("No data found in %s (after cleaning)", xlsx)
@@ -873,35 +833,35 @@ def main() -> None:
     any_found = False
     
     if args.verbose:
-        print(f"[MAIN] Starting to iterate files in: {root}", flush=True)
+        logging.debug("Starting to iterate files in: %s", root)
     
     for x in iter_xlsx_files(root, args.recursive, verbose=args.verbose):
         any_found = True
         
         if args.verbose:
-            print(f"[MAIN] Found file: {x}", flush=True)
+            logging.debug("Found file: %s", x)
         
         try:
             # infer branch from first directory under input_dir if no explicit sucursal
             if args.verbose:
-                print(f"[MAIN] Resolving relative path for: {x}", flush=True)
+                logging.debug("Resolving relative path for: %s", x)
             rel = x.resolve().relative_to(root)
             
             if args.verbose:
-                print(f"[MAIN] Relative path: {rel}", flush=True)
+                logging.debug("Relative path: %s", rel)
             branch_dir = rel.parts[0] if len(rel.parts) > 1 else None
             
             if args.verbose:
-                print(f"[MAIN] Branch dir: {branch_dir}", flush=True)
+                logging.debug("Branch dir: %s", branch_dir)
             hint = args.sucursal or normalize_branch_name(branch_dir)
             
             if args.verbose:
-                print(f"[MAIN] Sucursal hint: {hint}, about to call run_single", flush=True)
+                logging.debug("Sucursal hint: %s, about to call run_single", hint)
             
             run_single(x, args.outdir, sucursal_hint=hint, verbose=args.verbose)
             
             if args.verbose:
-                print(f"[MAIN] run_single completed for: {x.name}", flush=True)
+                logging.debug("run_single completed for: %s", x.name)
         except Exception as e:
             logging.error("Failed on %s: %s", x, e)
 
