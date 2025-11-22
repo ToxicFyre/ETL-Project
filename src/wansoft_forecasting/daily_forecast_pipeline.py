@@ -10,6 +10,7 @@ This module orchestrates:
 from __future__ import annotations
 
 import os
+import re
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -33,6 +34,25 @@ BRANCHES = ["Zambrano", "Punto Valle", "QIN", "Kavia", "CrediClub", "Carreta", "
 METRICS = ["ingreso_efectivo", "ingreso_credito", "ingreso_debito", "ingreso_total"]
 FORECAST_DAYS = 7
 SEASONAL_PERIOD = 7
+
+
+def sanitize_for_console(text: str) -> str:
+    """Sanitize text for console output by removing emojis and HTML tags.
+    
+    This prevents UnicodeEncodeError on Windows console which uses cp1252 encoding.
+    
+    Args:
+        text: Text that may contain emojis and HTML tags
+        
+    Returns:
+        Sanitized text safe for console output
+    """
+    # Remove emojis (Unicode characters outside ASCII range)
+    # This regex matches emojis and other non-ASCII characters
+    text = re.sub(r'[^\x00-\x7F]+', '', text)
+    # Remove HTML tags
+    text = re.sub(r'<[^>]+>', '', text)
+    return text
 
 
 def train_log_arima(
@@ -689,11 +709,12 @@ def main() -> None:
         if not message or len(message.strip()) == 0:
             raise ValueError("Formatted message is empty")
         
-        # Print to console as well
+        # Print to console as well (sanitize to avoid encoding errors on Windows)
         print("\n" + "=" * 60)
         print("Forecast Message:")
         print("=" * 60)
-        print(message)
+        console_message = sanitize_for_console(message)
+        print(console_message)
         print("=" * 60)
         print(f"Message length: {len(message)} characters")
         

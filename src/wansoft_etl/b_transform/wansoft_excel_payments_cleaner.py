@@ -618,6 +618,14 @@ def transform_detalle_por_forma_pago(
         if not elim_df.empty and {"operating_date", "order_index"} <= set(df.columns):
             logging.debug("Merging elimination data (%d elim records, %d payment records)...", 
                          len(elim_df), len(df))
+            
+            # Log sample of main payments table before merge (to see if duplicates already exist)
+            if "operating_date" in df.columns and "order_index" in df.columns:
+                logging.debug("  - Sample of main payments table (first 10 rows):")
+                for idx, row in df.head(10).iterrows():
+                    payment_method = row.get("payment_method", "N/A")
+                    logging.debug("    Row %d: Fecha=%s, Orden=%s, Forma de pago=%s", 
+                                idx, row.get("operating_date"), row.get("order_index"), payment_method)
             elim_df["elimination_present"] = True
 
             # Normalize key types before merging (both sides as ints/None)
@@ -633,6 +641,15 @@ def transform_detalle_por_forma_pago(
             key_elim["order_index"] = key_elim["order_index"].map(_to_int_or_none)
 
             logging.debug("Performing merge on operating_date and order_index...")
+            logging.debug("  - Main payments table before merge: %d rows", len(df))
+            logging.debug("  - Elimination table (unique date+order): %d rows", len(key_elim))
+            
+            # Log sample of what will be marked as eliminated
+            if len(key_elim) > 0:
+                logging.debug("  - Sample elimination keys (first 5):")
+                for idx, row in key_elim.head(5).iterrows():
+                    logging.debug("    Date=%s, Order=%s", row["operating_date"], row["order_index"])
+            
             df = df.merge(
                 key_elim[["operating_date", "order_index", "elimination_present"]],
                 on=["operating_date", "order_index"],
@@ -641,6 +658,18 @@ def transform_detalle_por_forma_pago(
             # Ensure boolean type before filling to avoid FutureWarning
             df["elimination_present"] = df["elimination_present"].astype("boolean").fillna(False)
             logging.debug("Merge complete: %d rows in result", len(df))
+            
+            # Log details about marked payments
+            n_marked = df["elimination_present"].sum()
+            if n_marked > 0:
+                logging.debug("  - Payments marked as eliminated: %d rows", n_marked)
+                # Show sample of marked payments
+                marked = df[df["elimination_present"]].head(10)
+                logging.debug("  - Sample marked payments (first 10):")
+                for idx, row in marked.iterrows():
+                    logging.debug("    Row %d: Fecha=%s, Orden=%s, Forma de pago=%s", 
+                                idx, row.get("operating_date"), row.get("order_index"), 
+                                row.get("payment_method", "N/A"))
 
         else:
             logging.debug("No elimination data to merge (elim_df empty or missing columns)")
