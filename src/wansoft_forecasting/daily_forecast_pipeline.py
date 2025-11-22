@@ -28,6 +28,7 @@ if str(src_dir) not in sys.path:
 
 from pos_etl import config
 from pos_etl.build_payments_dataset import build_payments_dataset
+from pos_forecasting.date_formatters import SPANISH_DAYS
 from pos_forecasting.deposit_schedule import (
     calculate_cash_deposit,
     calculate_card_deposits,
@@ -389,9 +390,6 @@ def format_telegram_message(
     if not forecasts or not any(forecasts.values()):
         raise ValueError("No forecasts to format")
     
-    # Spanish day names
-    days_es = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
-    
     # Metric display names
     metric_names = {
         "ingreso_efectivo": "Efectivo",
@@ -424,7 +422,7 @@ def format_telegram_message(
             # Daily breakdown
             total = 0.0
             for forecast_date, value in forecast_series.items():
-                day_name = days_es[forecast_date.weekday()]
+                day_name = SPANISH_DAYS[forecast_date.weekday()]
                 date_str = forecast_date.strftime("%Y-%m-%d")
                 # Format currency - $ is safe in HTML
                 value_str = f"${value:,.2f}"
@@ -459,7 +457,7 @@ def format_telegram_message(
         
         for forecast_date in all_dates:
             if forecast_date in daily_totals[metric]:
-                day_name = days_es[forecast_date.weekday()]
+                day_name = SPANISH_DAYS[forecast_date.weekday()]
                 date_str = forecast_date.strftime("%Y-%m-%d")
                 value = daily_totals[metric][forecast_date]
                 value_str = f"${value:,.2f}"
@@ -480,7 +478,7 @@ def format_telegram_message(
     
     # Format cash flow section
     for deposit_date in sorted(cash_flow.keys()):
-        day_name = days_es[deposit_date.weekday()]
+        day_name = SPANISH_DAYS[deposit_date.weekday()]
         date_str = deposit_date.strftime("%Y-%m-%d")
         cf = cash_flow[deposit_date]
         

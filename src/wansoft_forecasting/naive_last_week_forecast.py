@@ -20,6 +20,7 @@ from openpyxl.utils import get_column_letter
 
 from pos_etl import config
 from pos_etl.build_payments_dataset import build_payments_dataset
+from pos_forecasting.date_formatters import format_date_short, format_date_spanish
 from pos_forecasting.deposit_schedule import (
     calculate_cash_deposit,
     calculate_card_deposits,
@@ -168,19 +169,6 @@ def _get_value_from_historical_data(
         return 0.0
     
     return day_data[metric].sum()
-
-
-def format_date_spanish(d: date) -> str:
-    """Format date in Spanish format like 'Jueves 20 de Noviembre'."""
-    days = [
-        "Lunes", "Martes", "Miércoles", "Jueves", "Viernes",
-        "Sábado", "Domingo"
-    ]
-    months = [
-        "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
-        "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
-    ]
-    return f"{days[d.weekday()]} {d.day} de {months[d.month - 1]}"
 
 
 def generate_excel_report(
@@ -468,12 +456,6 @@ def _get_credit_description(
         return f"Credit from {format_date_spanish(hist_prev_business_day)}"
     
     return ""
-
-
-def format_date_short(d: date) -> str:
-    """Format date in short Spanish format like 'Wed 19' or 'Jue 20'."""
-    day_abbrev = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"][d.weekday()]
-    return f"{day_abbrev} {d.day}"
 
 
 def format_date_full(d: date) -> str:
