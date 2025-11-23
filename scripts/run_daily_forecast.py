@@ -32,7 +32,7 @@ if str(src_dir) not in sys.path:
     sys.path.insert(0, str(src_dir))
 
 # Import and run the main pipeline
-from pos_forecasting.daily_forecast_pipeline import main
+from pos_forecasting.pipeline import main
 
 if __name__ == "__main__":
     # Change to project root

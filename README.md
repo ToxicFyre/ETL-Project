@@ -210,7 +210,7 @@ python scripts/run_daily_forecast.py
 
 **Manual execution:**
 ```bash
-python -m pos_forecasting.daily_forecast_pipeline
+python -m pos_forecasting.pipeline
 ```
 
 The ARIMA forecasting pipeline:
@@ -323,7 +323,7 @@ The pipeline automatically uses the correct code based on the date range being p
 ### Forecasting Modules
 
 - **`pos_forecasting/`**: Time series forecasting
-  - `daily_forecast_pipeline.py`: Main ARIMA forecasting pipeline
+  - `pipeline.py`: Main forecasting pipeline (model-agnostic)
     - Trains log ARIMA models for multiple metrics and branches
     - Generates 7-day forecasts with deposit schedule calculations
     - Sends Telegram notifications

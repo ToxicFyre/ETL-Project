@@ -229,7 +229,7 @@ try {
     }
     
     # Build Python command arguments
-    $pythonArgs = @("-u", "-m", "pos_forecasting.daily_forecast_pipeline")
+    $pythonArgs = @("-u", "-m", "pos_forecasting.pipeline")
     if ($verboseEnabled) {
         $pythonArgs += "--verbose"
     }
