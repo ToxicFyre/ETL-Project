@@ -54,8 +54,9 @@ The project follows a modular ETL architecture:
 │   │   └── c_load/         # Data aggregation
 │   ├── pos_forecasting/ # Forecasting models
 │   └── pos_qa/         # Quality assurance
-├── utils/                   # Configuration files
-│   └── sucursales.json     # Branch code mappings
+├── utils/                   # Configuration files and utilities
+│   ├── sucursales.json     # Branch code mappings
+│   └── telegram_notifier.py # Centralized Telegram notification module
 └── requirements.txt         # Python dependencies
 ```
 
@@ -272,6 +273,13 @@ The pipeline automatically uses the correct code based on the date range being p
   - `daily_forecast_pipeline.py`: Main forecasting pipeline with ARIMA models
   - `arima.ipynb`: Jupyter notebook for model exploration
 
+### Utilities
+
+- **`utils/`**: Shared utilities and configuration
+  - `telegram_notifier.py`: Centralized Telegram Bot API module for sending notifications
+    - Handles message splitting, HTML escaping, credential management
+    - Used by both Python and PowerShell scripts
+
 ### QA Modules
 
 - **`pos_qa/`**: Quality assurance
@@ -298,7 +306,7 @@ The pipeline automatically uses the correct code based on the date range being p
 1. Loads aggregated daily payments data
 2. Trains log ARIMA models (log-transformed to handle zeros)
 3. Generates 7-day forecasts
-4. Formats and sends results via Telegram
+4. Formats and sends results via Telegram using `utils.telegram_notifier`
 
 ## Troubleshooting
 
@@ -319,6 +327,7 @@ The pipeline automatically uses the correct code based on the date range being p
 **Telegram notifications not working:**
 - Verify `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set
 - Test bot token with Telegram API directly
+- Test the Telegram module directly: `python -m utils.telegram_notifier "Test message"`
 
 ## Contributing
 

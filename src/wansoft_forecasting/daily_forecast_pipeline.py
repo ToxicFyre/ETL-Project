@@ -4,7 +4,7 @@ This module orchestrates:
 1. Downloading latest payments data
 2. Training log ARIMA models for 4 metrics across 7 branches
 3. Generating 7-day forecasts
-4. Sending formatted Telegram messages
+4. Sending formatted Telegram messages via utils.telegram_notifier
 """
 
 from __future__ import annotations
@@ -26,6 +26,11 @@ src_dir = Path(__file__).resolve().parent.parent
 if str(src_dir) not in sys.path:
     sys.path.insert(0, str(src_dir))
 
+# Add project root to path for utils imports
+project_root = src_dir.parent
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
+
 from pos_etl import config
 from pos_etl.build_payments_dataset import build_payments_dataset
 from pos_forecasting.date_formatters import SPANISH_DAYS
@@ -33,6 +38,7 @@ from pos_forecasting.deposit_schedule import (
     calculate_cash_deposit,
     calculate_card_deposits,
 )
+from utils.telegram_notifier import get_credentials, send_message
 
 # Configuration
 BRANCHES = ["Zambrano", "Punto Valle", "QIN", "Kavia", "CrediClub", "Carreta", "Nativa"]
@@ -497,86 +503,6 @@ def format_telegram_message(
     return "\n".join(lines)
 
 
-def send_telegram_message(
-    message: str,
-    bot_token: str,
-    chat_id: str,
-) -> bool:
-    """Send message via Telegram Bot API.
-    
-    Args:
-        message: Message text (supports HTML formatting)
-        bot_token: Telegram bot token
-        chat_id: Telegram chat ID
-        
-    Returns:
-        True if successful, False otherwise
-    """
-    import requests
-    
-    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    
-    # Telegram has a 4096 character limit per message
-    MAX_MESSAGE_LENGTH = 4096
-    
-    # Split message if too long
-    if len(message) > MAX_MESSAGE_LENGTH:
-        # Try to split at branch boundaries
-        parts = []
-        current_part = []
-        current_length = 0
-        
-        for line in message.split('\n'):
-            line_length = len(line) + 1  # +1 for newline
-            if current_length + line_length > MAX_MESSAGE_LENGTH - 100:  # Leave some buffer
-                if current_part:
-                    parts.append('\n'.join(current_part))
-                current_part = [line]
-                current_length = line_length
-            else:
-                current_part.append(line)
-                current_length += line_length
-        
-        if current_part:
-            parts.append('\n'.join(current_part))
-    else:
-        parts = [message]
-    
-    # Send each part
-    for i, part in enumerate(parts):
-        payload = {
-            "chat_id": str(chat_id),  # Ensure chat_id is a string
-            "text": part,
-            "parse_mode": "HTML",  # Use HTML instead of Markdown (more forgiving)
-        }
-        
-        try:
-            response = requests.post(url, json=payload, timeout=30)
-            response.raise_for_status()
-            if len(parts) > 1:
-                print(f"  Sent message part {i+1}/{len(parts)}")
-        except requests.exceptions.HTTPError as e:
-            # Get detailed error message from Telegram
-            error_detail = "Unknown error"
-            try:
-                error_response = response.json()
-                if "description" in error_response:
-                    error_detail = error_response["description"]
-                print(f"Error sending Telegram message (part {i+1}/{len(parts)}): {e}")
-                print(f"  Telegram API error: {error_detail}")
-                print(f"  Response: {error_response}")
-            except:
-                print(f"Error sending Telegram message (part {i+1}/{len(parts)}): {e}")
-                print(f"  Response status: {response.status_code}")
-                print(f"  Response text: {response.text[:500]}")
-            return False
-        except Exception as e:
-            print(f"Error sending Telegram message (part {i+1}/{len(parts)}): {e}")
-            return False
-    
-    return True
-
-
 def main() -> None:
     """Main entry point for the forecasting pipeline.
 
@@ -603,8 +529,7 @@ def main() -> None:
     print("=" * 60)
     
     # Get Telegram credentials from environment
-    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    bot_token, chat_id = get_credentials()
     
     if not bot_token or not chat_id:
         print("Warning: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set")
@@ -661,7 +586,7 @@ def main() -> None:
         
         # Send to Telegram if credentials are available
         if bot_token and chat_id:
-            success = send_telegram_message(message, bot_token, chat_id)
+            success = send_message(message, bot_token=bot_token, chat_id=chat_id, verbose=verbose)
             if success:
                 print("[OK] Message sent to Telegram")
             else:
@@ -678,7 +603,7 @@ def main() -> None:
         # Try to send error notification to Telegram
         if bot_token and chat_id:
             error_telegram = f"[ERROR] <b>Forecast Pipeline Error</b>\n\n{error_msg}"
-            send_telegram_message(error_telegram, bot_token, chat_id)
+            send_message(error_telegram, bot_token=bot_token, chat_id=chat_id)
         
         raise
 

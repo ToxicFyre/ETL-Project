@@ -286,32 +286,6 @@ try {
         log "WARNING: No Python output captured"
     }
     
-    <#
-    .SYNOPSIS
-        Escape HTML special characters for safe Telegram HTML formatting.
-
-    .DESCRIPTION
-        Escapes HTML special characters (&, <, >) to prevent HTML injection
-        and ensure proper rendering in Telegram messages. Must escape &
-        first to avoid double-escaping.
-
-    .PARAMETER text
-        Text to escape.
-
-    .OUTPUTS
-        String: HTML-escaped text.
-    #>
-    function ConvertTo-HtmlEscaped {
-        param([string]$text)
-        if (-not $text) { return "" }
-        # Escape in correct order: & first, then < and >
-        # This prevents double-escaping (e.g., &amp;lt; instead of &lt;)
-        $text = $text -replace '&', '&amp;'
-        $text = $text -replace '<', '&lt;'
-        $text = $text -replace '>', '&gt;'
-        return $text
-    }
-    
     # Build comprehensive error message using HTML formatting
     # Use simple text symbol to avoid encoding issues
     $errorMsg = "[ERROR] <b>Forecast Pipeline Error</b>`n`n"
@@ -420,8 +394,14 @@ try {
         $errorContent = $pipelineError
     }
     
-    # Escape the error content
-    $escapedError = ConvertTo-HtmlEscaped $errorContent
+    # Escape HTML special characters in error content to prevent HTML injection
+    # Escape in correct order: & first, then < and > (prevents double-escaping)
+    $escapedError = $errorContent
+    if ($escapedError) {
+        $escapedError = $escapedError -replace '&', '&amp;'
+        $escapedError = $escapedError -replace '<', '&lt;'
+        $escapedError = $escapedError -replace '>', '&gt;'
+    }
     
     # Truncate if too long (but keep more than before)
     if ($escapedError.Length -gt 3000) {
@@ -438,86 +418,30 @@ try {
     log "Error message prepared (length: $($errorMsg.Length) chars, error content: $($escapedError.Length) chars)"
     
     # Try to send error notification to Telegram if credentials are available
+    # Use centralized Telegram module from utils
     if ($env:TELEGRAM_BOT_TOKEN -and $env:TELEGRAM_CHAT_ID -and 
         $env:TELEGRAM_BOT_TOKEN -ne "YOUR_BOT_TOKEN_HERE" -and 
         $env:TELEGRAM_CHAT_ID -ne "YOUR_CHAT_ID_HERE") {
         
-        # Ensure chat_id is a string (Telegram accepts both string and integer)
-        $chatId = $env:TELEGRAM_CHAT_ID.ToString()
-        $url = "https://api.telegram.org/bot$($env:TELEGRAM_BOT_TOKEN)/sendMessage"
-        
         try {
-            # Telegram has a 4096 character limit, so truncate if necessary
-            $maxLength = 4000  # Leave some buffer
-            if ($errorMsg.Length -gt $maxLength) {
-                $errorMsg = $errorMsg.Substring(0, $maxLength) + "`n`n... (truncated)"
+            log "Sending error notification to Telegram via Python module (message length: $($errorMsg.Length) chars)"
+            
+            # Call Python telegram_notifier module via stdin to handle multi-line messages with special characters
+            $pythonArgs = @("-u", "-m", "utils.telegram_notifier")
+            $telegramResult = $errorMsg | & $PythonExe $pythonArgs 2>&1
+            $telegramExitCode = $LASTEXITCODE
+            
+            if ($telegramExitCode -eq 0) {
+                log "Error notification sent to Telegram successfully"
+            } else {
+                log "Failed to send error notification to Telegram (exit code: $telegramExitCode)"
+                if ($telegramResult) {
+                    $telegramResult | ForEach-Object { log "  $_" }
+                }
             }
-            
-            # Build payload as hashtable
-            $payloadHash = @{
-                chat_id = $chatId
-                text = $errorMsg
-                parse_mode = "HTML"
-            }
-            
-            # Convert to JSON - use -Compress to avoid extra whitespace
-            # Use UTF8 encoding to handle special characters properly
-            $payload = $payloadHash | ConvertTo-Json -Depth 10 -Compress
-            $payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
-            
-            log "Sending error notification to Telegram (message length: $($errorMsg.Length) chars)"
-            
-            # Use Invoke-WebRequest for better control over encoding
-            Invoke-WebRequest -Uri $url -Method Post -Body $payloadBytes -ContentType "application/json; charset=utf-8" -ErrorAction Stop | Out-Null
-            log "Error notification sent to Telegram successfully"
         } catch {
-            $telegramError = $_.Exception.Message
-            log "Failed to send error notification to Telegram: $telegramError"
-            
-            # Try to get more details about the Telegram API error
-            if ($_.Exception.Response) {
-                try {
-                    $stream = $_.Exception.Response.GetResponseStream()
-                    $reader = New-Object System.IO.StreamReader($stream)
-                    $responseBody = $reader.ReadToEnd()
-                    $reader.Close()
-                    $stream.Close()
-                    log "Telegram API error response: $responseBody"
-                    
-                    # Try to parse the error response JSON
-                    try {
-                        $errorJson = $responseBody | ConvertFrom-Json
-                        if ($errorJson.description) {
-                            log "Telegram API error description: $($errorJson.description)"
-                        }
-                        if ($errorJson.error_code) {
-                            log "Telegram API error code: $($errorJson.error_code)"
-                        }
-                    } catch {
-                        # Not JSON, that's okay
-                    }
-                } catch {
-                    log "Could not read Telegram API error response: $($_.Exception.Message)"
-                }
-            }
-            
-            # As a fallback, try sending a simpler plain text message without HTML
-            try {
-                log "Attempting to send simplified error message (plain text)..."
-                $simpleMsg = "[ERROR] Forecast Pipeline Error`n`nPipeline failed. Exit code: $exitCode`n`nError: $($pipelineError.Substring(0, [Math]::Min(500, $pipelineError.Length)))"
-                
-                $simplePayloadHash = @{
-                    chat_id = $chatId
-                    text = $simpleMsg
-                }
-                $simplePayload = $simplePayloadHash | ConvertTo-Json -Compress
-                $simplePayloadBytes = [System.Text.Encoding]::UTF8.GetBytes($simplePayload)
-                
-                Invoke-WebRequest -Uri $url -Method Post -Body $simplePayloadBytes -ContentType "application/json; charset=utf-8" -ErrorAction Stop | Out-Null
-                log "Simplified error notification sent to Telegram"
-            } catch {
-                log "Failed to send simplified error notification: $($_.Exception.Message)"
-            }
+            log "Failed to send error notification to Telegram: $($_.Exception.Message)"
+            log "Exception type: $($_.Exception.GetType().FullName)"
         }
     }
     
