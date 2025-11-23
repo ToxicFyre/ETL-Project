@@ -50,13 +50,15 @@ import re
 import sys
 import unicodedata
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
 
 import pandas as pd
 
 # Reuse your existing utils from the other cleaner
+from pos_etl.utils import get_raw_file_date_range, slugify
+
 from .ws_cleaning_utils import (
     strip_invisibles,
     neutralize as neutralize_formula_injection,
@@ -265,26 +267,6 @@ def normalize_branch_name(raw: Optional[str]) -> str:
     return base
 
 
-def parse_chunk_date_range(xlsx_path: Path) -> Optional[Tuple[date, date]]:
-    """
-    Parse the chunk date range from the parent directory name.
-    
-    Chunk directories are named like: "2024-11-15_2024-11-15"
-    Returns (start_date, end_date) if found, None otherwise.
-    """
-    chunk_dir_re = re.compile(r"^(?P<start>\d{4}-\d{2}-\d{2})_(?P<end>\d{4}-\d{2}-\d{2})$")
-    
-    # Check parent directory name
-    parent_dir = xlsx_path.parent.name
-    match = chunk_dir_re.match(parent_dir)
-    if match:
-        try:
-            start = datetime.strptime(match.group("start"), "%Y-%m-%d").date()
-            end = datetime.strptime(match.group("end"), "%Y-%m-%d").date()
-            return (start, end)
-        except ValueError:
-            pass
-    return None
 
 
 def transform_detalle_por_forma_pago(
@@ -535,7 +517,7 @@ def transform_detalle_por_forma_pago(
             ).dt.date
 
         # Filter by chunk date range if available (prevents duplicates from overlapping API responses)
-        chunk_range = parse_chunk_date_range(xlsx_in)
+        chunk_range = get_raw_file_date_range(xlsx_in)
         if chunk_range:
             chunk_start, chunk_end = chunk_range
             logging.debug("Filtering by chunk date range: %s to %s", chunk_start, chunk_end)
@@ -677,14 +659,6 @@ def transform_detalle_por_forma_pago(
 # --------------------------------------------------------------------
 # Output naming + CSV writing
 # --------------------------------------------------------------------
-
-
-def slugify(value: str) -> str:
-    value = unicodedata.normalize("NFKD", value)
-    value = "".join(ch for ch in value if not unicodedata.combining(ch))
-    value = re.sub(r"[^\w\s-]", "", value, flags=re.U)
-    value = re.sub(r"[-\s]+", "-", value, flags=re.U).strip("-_")
-    return value or "unknown"
 
 
 def output_name_for(xlsx_path: Path, df: pd.DataFrame) -> Path:

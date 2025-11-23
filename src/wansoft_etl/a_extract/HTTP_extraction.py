@@ -41,6 +41,8 @@ import requests
 from bs4 import BeautifulSoup  # pip install requests bs4
 from urllib.parse import urlparse
 
+from pos_etl.utils import slugify
+
 # ------------------------- Config -------------------------
 DEFAULT_BASE = os.environ.get("WS_BASE")
 
@@ -146,21 +148,6 @@ def parse_date(s: str) -> date:
         ValueError: If the date string is not in the expected format.
     """
     return datetime.strptime(s, "%Y-%m-%d").date()
-
-def slugify(value: str) -> str:
-    """Convert a string to a URL-friendly slug.
-
-    Removes special characters, converts to lowercase, and replaces
-    spaces/hyphens with single hyphens.
-
-    Args:
-        value: String to slugify.
-
-    Returns:
-        Slugified string (e.g., "My Branch Name" -> "my-branch-name").
-    """
-    value = re.sub(r"[^\w\s-]", "", value, flags=re.U).strip().lower()
-    return re.sub(r"[-\s]+", "-", value, flags=re.U)
 
 def ensure_ok(resp: requests.Response, msg: str) -> None:
     """Check if HTTP response is successful, raise SystemExit if not.

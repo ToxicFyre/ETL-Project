@@ -38,6 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from pos_etl.utils import slugify
+
 from .ws_cleaning_utils import (
     strip_invisibles,
     neutralize as neutralize_formula_injection,
@@ -504,13 +506,6 @@ def output_name_for(xlsx_path: Path, df: pd.DataFrame) -> Path:
     else:
         base = f"detail_{slugify(suc)}.csv"
     return Path(base)
-
-def slugify(value: str) -> str:
-    value = unicodedata.normalize("NFKD", value)
-    value = "".join(ch for ch in value if not unicodedata.combining(ch))
-    value = re.sub(r"[^\w\s-]", "", value, flags=re.U)
-    value = re.sub(r"[-\s]+", "-", value, flags=re.U).strip("-_")
-    return value or "unknown"
 
 def write_csv(df: pd.DataFrame, out_path: Path):
     out_path.parent.mkdir(parents=True, exist_ok=True)

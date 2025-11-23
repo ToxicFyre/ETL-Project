@@ -43,16 +43,27 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from pos_etl import config
+from pos_etl.utils import (
+    discover_existing_clean_intervals,
+    discover_existing_intervals,
+    format_duration,
+    get_raw_file_date_range,
+    is_interval_covered,
+    iter_chunks,
+    parse_date,
+    subtract_intervals,
+)
 
 
 @dataclass
@@ -71,245 +82,7 @@ class CodeWindow:
     valid_to: Optional[date]  # None = open-ended (inclusive)
 
 
-# filename pattern: Payments_<CODE>_<YYYY-MM-DD>_<YYYY-MM-DD>.xlsx
-PAYMENTS_RE = re.compile(
-    r"^Payments_(?P<code>\d+)_(?P<start>\d{4}-\d{2}-\d{2})_(?P<end>\d{4}-\d{2}-\d{2})\.xlsx$"
-)
-
-CHUNK_DIR_RE = re.compile(
-    r"^(?P<start>\d{4}-\d{2}-\d{2})_(?P<end>\d{4}-\d{2}-\d{2})$"
-)
-
-FILE_DATE_RE = re.compile(
-    r"^Payments_(?P<label>.+?)_(?P<start>\d{4}-\d{2}-\d{2})_(?P<end>\d{4}-\d{2}-\d{2})\.xlsx$",
-    re.IGNORECASE,
-)
-
 EXCLUDED_BRANCHES = {"CEDIS"}
-
-
-def format_duration(seconds: float) -> str:
-    """Format a duration in seconds as a human-readable string.
-
-    Args:
-        seconds: Duration in seconds (can be fractional).
-
-    Returns:
-        Formatted string like "5m 30.5s" or "45.2s".
-
-    Examples:
-        >>> format_duration(90.5)
-        '1m 30.5s'
-        >>> format_duration(45.2)
-        '45.2s'
-    """
-    mins, secs = divmod(seconds, 60.0)
-    if mins >= 1:
-        return f"{int(mins)}m {secs:04.1f}s"
-    else:
-        return f"{secs:.1f}s"
-
-def parse_date(s: str) -> date:
-    """Parse a date string in YYYY-MM-DD format.
-
-    Args:
-        s: Date string in ISO format (YYYY-MM-DD).
-
-    Returns:
-        Parsed date object.
-
-    Examples:
-        >>> parse_date("2023-01-15")
-        datetime.date(2023, 1, 15)
-    """
-    return datetime.strptime(s, "%Y-%m-%d").date()
-
-
-def iter_chunks(
-    start: date, end: date, max_days: int = 180
-) -> Iterable[Tuple[date, date]]:
-    """Yield date chunks covering a range in windows of at most max_days.
-
-    Splits a date range into non-overlapping chunks, each containing at most
-    max_days (inclusive). The last chunk may be smaller if needed.
-
-    Args:
-        start: Start date of the range (inclusive).
-        end: End date of the range (inclusive).
-        max_days: Maximum number of days per chunk (default: 180).
-
-    Yields:
-        Tuples of (chunk_start, chunk_end) covering the range.
-
-    Examples:
-        >>> from datetime import date
-        >>> list(iter_chunks(date(2023, 1, 1), date(2023, 1, 5), max_days=2))
-        [(date(2023, 1, 1), date(2023, 1, 2)), (date(2023, 1, 3), date(2023, 1, 4)), (date(2023, 1, 5), date(2023, 1, 5))]
-    """
-    cur = start
-    step = timedelta(days=max_days)
-    while cur <= end:
-        chunk_end = cur + step - timedelta(days=1)
-        if chunk_end > end:
-            chunk_end = end
-        yield cur, chunk_end
-        cur = chunk_end + timedelta(days=1)
-
-
-def merge_intervals(
-    intervals: List[Tuple[date, date]]
-) -> List[Tuple[date, date]]:
-    """Merge overlapping or contiguous date intervals.
-
-    Takes a list of date intervals and merges any that overlap or are
-    contiguous (touching). Returns a sorted list of non-overlapping intervals.
-
-    Args:
-        intervals: List of (start, end) date tuples (both inclusive).
-
-    Returns:
-        Sorted list of merged (start, end) intervals.
-
-    Examples:
-        >>> from datetime import date
-        >>> intervals = [(date(2023, 1, 1), date(2023, 1, 5)),
-        ...              (date(2023, 1, 3), date(2023, 1, 10)),
-        ...              (date(2023, 1, 15), date(2023, 1, 20))]
-        >>> merge_intervals(intervals)
-        [(date(2023, 1, 1), date(2023, 1, 10)), (date(2023, 1, 15), date(2023, 1, 20))]
-    """
-    if not intervals:
-        return []
-    intervals = sorted(intervals, key=lambda x: x[0])
-    merged: List[Tuple[date, date]] = []
-    cur_start, cur_end = intervals[0]
-    for s, e in intervals[1:]:
-        if s <= cur_end + timedelta(days=1):  # overlap or touch
-            if e > cur_end:
-                cur_end = e
-        else:
-            merged.append((cur_start, cur_end))
-            cur_start, cur_end = s, e
-    merged.append((cur_start, cur_end))
-    return merged
-
-
-def subtract_intervals(
-    target: Tuple[date, date],
-    covered: List[Tuple[date, date]],
-) -> List[Tuple[date, date]]:
-    """Find gaps in a target interval that are not covered.
-
-    Given a target date range and a list of already-covered intervals,
-    returns the list of gaps (intervals within the target that are not
-    covered by any of the covered intervals).
-
-    Args:
-        target: Target interval as (start, end) tuple (both inclusive).
-        covered: List of covered intervals as (start, end) tuples.
-
-    Returns:
-        List of gap intervals (start, end) that are not covered.
-
-    Examples:
-        >>> from datetime import date
-        >>> target = (date(2023, 1, 1), date(2023, 1, 31))
-        >>> covered = [(date(2023, 1, 5), date(2023, 1, 10)),
-        ...            (date(2023, 1, 20), date(2023, 1, 25))]
-        >>> subtract_intervals(target, covered)
-        [(date(2023, 1, 1), date(2023, 1, 4)), (date(2023, 1, 11), date(2023, 1, 19)), (date(2023, 1, 26), date(2023, 1, 31))]
-    """
-    ts, te = target
-    if not covered:
-        return [(ts, te)]
-
-    covered = merge_intervals(covered)
-    gaps: List[Tuple[date, date]] = []
-
-    cur = ts
-    for cs, ce in covered:
-        if ce < cur:
-            continue
-        if cs > te:
-            break
-        if cs > cur:
-            gaps.append((cur, min(cs - timedelta(days=1), te)))
-        cur = max(cur, ce + timedelta(days=1))
-        if cur > te:
-            break
-
-    if cur <= te:
-        gaps.append((cur, te))
-
-    return gaps
-
-
-def discover_existing_intervals(
-    raw_payments_root: Path,
-) -> Dict[str, List[Tuple[date, date]]]:
-    """Scan raw payments directory tree for existing date intervals.
-
-    Recursively searches for Payments_*.xlsx files and extracts the date
-    ranges they cover, grouped by branch code. Merges overlapping intervals
-    per code.
-
-    Expected directory structure:
-        data/a_raw/payments/<branch>/<code>/<start>_<end>/Payments_*.xlsx
-
-    The function:
-    - Extracts branch code from directory name (e.g., "6161")
-    - Extracts dates primarily from chunk directory name "<start>_<end>"
-    - Falls back to parsing dates from filename if chunk dir doesn't match
-
-    Args:
-        raw_payments_root: Root directory to scan for payment files.
-
-    Returns:
-        Dictionary mapping branch codes to lists of merged (start, end)
-        date intervals. Returns empty dict if directory doesn't exist.
-
-    Examples:
-        >>> from pathlib import Path
-        >>> intervals = discover_existing_intervals(Path("data/a_raw/payments"))
-        >>> intervals.get("6161", [])
-        [(date(2023, 1, 1), date(2023, 1, 31))]
-    """
-    found: Dict[str, List[Tuple[date, date]]] = {}
-    if not raw_payments_root.exists():
-        return found
-
-    for path in raw_payments_root.rglob("Payments_*.xlsx"):
-        # Example path parts:
-        #   payments / Kavia / 6161 / 2022-11-01_2023-04-29 / Payments_kavia_2022-11-01_2023-04-29.xlsx
-        try:
-            chunk_dir = path.parent                      # 2022-11-01_2023-04-29
-            code_dir = chunk_dir.parent                  # 6161
-            code = code_dir.name                         # "6161"
-        except (AttributeError, IndexError):
-            # Unexpected layout, skip
-            continue
-
-        # 1) try dates from chunk folder name
-        m = CHUNK_DIR_RE.match(chunk_dir.name)
-        if m:
-            start = parse_date(m.group("start"))
-            end = parse_date(m.group("end"))
-        else:
-            # 2) fall back to filename: Payments_<label>_YYYY-MM-DD_YYYY-MM-DD.xlsx
-            m2 = FILE_DATE_RE.match(path.name)
-            if not m2:
-                continue
-            start = parse_date(m2.group("start"))
-            end = parse_date(m2.group("end"))
-
-        found.setdefault(code, []).append((start, end))
-
-    # merge intervals per code
-    for code, intervals in list(found.items()):
-        found[code] = merge_intervals(intervals)
-
-    return found
-
 
 
 def load_branch_segments_from_json(
@@ -392,24 +165,28 @@ def build_payments_dataset(
     max_days_per_chunk: int = 180,
     dry_run: bool = False,
     verbose: bool = False,
+    reclean: bool = False,
 ) -> None:
     """Orchestrate the complete payments ETL pipeline.
 
     Executes a three-step process:
     1. Downloads missing payments data for all branches, respecting code
        windows and skipping already-downloaded date ranges
-    2. Cleans all raw payment Excel files
+    2. Cleans raw payment Excel files (only missing ones unless reclean=True)
     3. Aggregates cleaned data into a single daily dataset
 
     The function intelligently determines which date ranges need to be
-    downloaded by comparing the requested range against existing files
-    and branch code validity windows.
+    downloaded and cleaned by comparing the requested range against existing
+    files and branch code validity windows.
 
     Args:
         global_start: Start date for the entire dataset (inclusive).
         global_end: End date for the entire dataset (inclusive).
         max_days_per_chunk: Maximum days per HTTP request chunk (default: 180).
         dry_run: If True, print actions without executing downloads/processing.
+        verbose: If True, enable verbose logging.
+        reclean: If True, re-clean all raw files even if clean versions exist.
+            If False, only clean files that are missing from the clean dataset.
 
     Prints:
         Progress information and timing for each step. Final output path
@@ -421,7 +198,8 @@ def build_payments_dataset(
         ...     global_start=date(2023, 1, 1),
         ...     global_end=date(2023, 12, 31),
         ...     max_days_per_chunk=90,
-        ...     dry_run=True
+        ...     dry_run=True,
+        ...     reclean=False
         ... )
     """
 
@@ -546,33 +324,109 @@ def build_payments_dataset(
         print("  Skipping cleaning step (nothing to clean)")
         clean_secs = 0.0
     else:
-        print(f"  Found {len(raw_files)} raw Excel file(s) to clean")
-        if not dry_run:
-            # Purge existing clean files to prevent duplicates from previous runs
-            if clean_payments_dir.exists():
-                existing_clean = list(clean_payments_dir.rglob("*.csv"))
-                if existing_clean:
-                    for file in existing_clean:
-                        file.unlink()
-                    print(f"  Purged {len(existing_clean)} existing clean file(s) from {clean_payments_dir}")
-            clean_payments_dir.mkdir(parents=True, exist_ok=True)
-
-        clean_start = time.perf_counter()
-
-        cmd_clean = [
-            python_exe,
-            "-m",
-            "pos_etl.b_transform.pos_excel_payments_cleaner",
-            "--input-dir",
-            str(raw_payments_root),
-            "--recursive",
-            "--outdir",
-            str(clean_payments_dir),
-        ]
-        if verbose:
-            cmd_clean.append("--verbose")
-        run_cmd(cmd_clean, dry_run=dry_run)
-        clean_secs = time.perf_counter() - clean_start
+        print(f"  Found {len(raw_files)} raw Excel file(s)")
+        
+        # Discover existing clean intervals (unless reclean is True)
+        files_to_clean: List[Path] = []
+        if reclean:
+            print("  --reclean flag set: will re-clean all files")
+            files_to_clean = raw_files
+        else:
+            # Discover what's already cleaned
+            existing_clean_intervals = discover_existing_clean_intervals(clean_payments_dir)
+            print(f"  Existing clean intervals: {len(existing_clean_intervals)} date range(s)")
+            if existing_clean_intervals:
+                for s, e in existing_clean_intervals:
+                    print(f"    {s}..{e}")
+            
+            # Filter raw files to only those that need cleaning
+            for raw_file in raw_files:
+                file_range = get_raw_file_date_range(raw_file)
+                if file_range is None:
+                    # Can't determine date range, include it to be safe
+                    files_to_clean.append(raw_file)
+                    if verbose:
+                        print(f"    Including {raw_file.name} (unknown date range)")
+                elif not is_interval_covered(file_range, existing_clean_intervals):
+                    files_to_clean.append(raw_file)
+                    if verbose:
+                        print(f"    Including {raw_file.name} ({file_range[0]}..{file_range[1]})")
+                elif verbose:
+                    print(f"    Skipping {raw_file.name} ({file_range[0]}..{file_range[1]} - already covered)")
+        
+        if not files_to_clean:
+            print("  All raw files already have clean versions. Skipping cleaning step.")
+            clean_secs = 0.0
+        else:
+            print(f"  Will clean {len(files_to_clean)} file(s) (out of {len(raw_files)} total)")
+            
+            clean_start = time.perf_counter()
+            
+            if not dry_run:
+                clean_payments_dir.mkdir(parents=True, exist_ok=True)
+                
+                # If we need to clean only a subset, create a temporary directory
+                # with only those files (preserving directory structure for cleaner)
+                if len(files_to_clean) < len(raw_files):
+                    with tempfile.TemporaryDirectory(prefix="pos_clean_") as temp_dir:
+                        temp_root = Path(temp_dir)
+                        
+                        # Create directory structure and copy only files that need cleaning
+                        for raw_file in files_to_clean:
+                            # Preserve relative path structure
+                            rel_path = raw_file.relative_to(raw_payments_root)
+                            temp_file = temp_root / rel_path
+                            temp_file.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(raw_file, temp_file)
+                        
+                        if verbose:
+                            print(f"  Created temporary directory with {len(files_to_clean)} file(s): {temp_root}")
+                        
+                        cmd_clean = [
+                            python_exe,
+                            "-m",
+                            "pos_etl.b_transform.pos_excel_payments_cleaner",
+                            "--input-dir",
+                            str(temp_root),
+                            "--recursive",
+                            "--outdir",
+                            str(clean_payments_dir),
+                        ]
+                        if verbose:
+                            cmd_clean.append("--verbose")
+                        run_cmd(cmd_clean, dry_run=dry_run)
+                else:
+                    # Clean all files - use original directory
+                    cmd_clean = [
+                        python_exe,
+                        "-m",
+                        "pos_etl.b_transform.pos_excel_payments_cleaner",
+                        "--input-dir",
+                        str(raw_payments_root),
+                        "--recursive",
+                        "--outdir",
+                        str(clean_payments_dir),
+                    ]
+                    if verbose:
+                        cmd_clean.append("--verbose")
+                    run_cmd(cmd_clean, dry_run=dry_run)
+            else:
+                # Dry run - just show what would be cleaned
+                cmd_clean = [
+                    python_exe,
+                    "-m",
+                    "pos_etl.b_transform.pos_excel_payments_cleaner",
+                    "--input-dir",
+                    str(raw_payments_root) if len(files_to_clean) == len(raw_files) else "<temp_dir>",
+                    "--recursive",
+                    "--outdir",
+                    str(clean_payments_dir),
+                ]
+                if verbose:
+                    cmd_clean.append("--verbose")
+                run_cmd(cmd_clean, dry_run=dry_run)
+            
+            clean_secs = time.perf_counter() - clean_start
 
     print(f"STEP 2 (clean) finished in {format_duration(clean_secs)}.")
 
@@ -637,6 +491,7 @@ def main() -> None:
         --end: Global end date (YYYY-MM-DD, default: today)
         --max-days-per-chunk: Maximum days per HTTP request (default: 180)
         --dry-run: Print actions without executing
+        --reclean: Re-clean all raw files even if clean versions exist
 
     Raises:
         SystemExit: If start date is after end date.
@@ -685,6 +540,14 @@ def main() -> None:
         action="store_true",
         help="Enable verbose logging (DEBUG level).",
     )
+    parser.add_argument(
+        "--reclean",
+        action="store_true",
+        help=(
+            "Re-clean all raw files even if clean versions already exist. "
+            "By default, only missing files are cleaned."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -703,6 +566,7 @@ def main() -> None:
         max_days_per_chunk=args.max_days_per_chunk,
         dry_run=args.dry_run,
         verbose=args.verbose,
+        reclean=args.reclean,
     )
 
 
