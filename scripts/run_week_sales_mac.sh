@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # ---- EDIT THESE EACH WEEK ----
-START="2025-11-10"
-END="2025-11-16"
+START="2025-11-17"
+END="2025-11-23"
 SUCURSALES=("Kavia" "Punto Valle" "QIN" "Zambrano" "Carreta" "Nativa" "CrediClub")
 
 # Verbose/debug mode: Set to "true" to enable detailed logging from Python scripts
@@ -18,6 +18,59 @@ trap 'log "ERROR: Script failed on line $LINENO"; exit 1' ERR
 # --- Resolve project paths (script is in ./scripts, root is one level up) ---
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# Load environment variables from secrets.env with proper CRLF handling
+load_secrets_from_env() {
+    local secrets_file="$1"
+    if [[ ! -f "$secrets_file" ]]; then
+        log "WARNING: secrets.env not found at $secrets_file, using environment variables only"
+        return 1
+    fi
+    
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        # Remove carriage returns from end of line (handle CRLF line endings)
+        line="${line%$'\r'}"
+        
+        # Strip comments (everything after #)
+        line="${line%%#*}"
+        
+        # Trim leading and trailing whitespace
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        
+        # Skip empty lines
+        [[ -z "$line" ]] && continue
+        
+        # Parse KEY=VALUE format
+        if [[ "$line" =~ ^([^=]+)=(.*)$ ]]; then
+            local key="${BASH_REMATCH[1]}"
+            local value="${BASH_REMATCH[2]}"
+            
+            # Trim key and value
+            key="${key#"${key%%[![:space:]]*}"}"
+            key="${key%"${key##*[![:space:]]}"}"
+            value="${value#"${value%%[![:space:]]*}"}"
+            value="${value%"${value##*[![:space:]]}"}"
+            
+            # Remove surrounding quotes if present
+            if [[ "$value" =~ ^\"(.*)\"$ ]]; then
+                value="${BASH_REMATCH[1]}"
+            elif [[ "$value" =~ ^\'.*\'$ ]]; then
+                # Remove single quotes from start and end
+                value="${value#\'}"
+                value="${value%\'}"
+            fi
+            
+            # Only set if not already set in environment
+            if [[ -z "${!key:-}" ]]; then
+                export "$key"="$value"
+            fi
+        fi
+    done < "$secrets_file"
+}
+
+# Load secrets from utils/secrets.env
+load_secrets_from_env "$PROJECT_ROOT/utils/secrets.env"
 
 DATA_DIR="$PROJECT_ROOT/data"
 RAW_SALES_ROOT="$DATA_DIR/a_raw/sales"
@@ -44,8 +97,6 @@ PY
 OUTDIR="$RAW_SALES_ROOT/downloads-$WEEK_TAG"
 
 # --- Environment for the Python scripts ---
-export WS_USER="mzg@panem.mx"
-export WS_PASS="Ch1x854"
 export WS_SUCURSALES="$WS_SUCURSALES_PATH"
 
 # --- Prepare dirs ---

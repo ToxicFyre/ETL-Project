@@ -192,6 +192,67 @@ def get_csrf_from_html(html: str) -> Optional[str]:
             return tag.get("value")
     return None
 
+def require_csrf_token(
+    token: Optional[str],
+    *,
+    context: str,
+    response: requests.Response,
+    session: requests.Session,
+) -> str:
+    """Ensure a CSRF token is present; otherwise fail with useful diagnostics.
+
+    This function is MANDATORY for all POS interactions. The pipeline will
+    crash immediately if a CSRF token cannot be found, preventing 401 errors
+    later in the workflow.
+
+    Args:
+        token: Parsed token (may be None).
+        context: Human-friendly description of where we looked for the token.
+        response: HTTP response object containing the HTML.
+        session: Current session (used to introspect cookies).
+
+    Returns:
+        The non-empty CSRF token (guaranteed to be non-None and non-empty).
+
+    Raises:
+        SystemExit: If token is missing or empty, with detailed diagnostics
+            to help debug the root cause. The pipeline will NOT proceed without
+            a valid token.
+    """
+    if token and token.strip():
+        return token
+
+    try:
+        soup = BeautifulSoup(response.text, "html.parser")
+        title = (soup.title.string or "").strip() if soup.title and soup.title.string else "n/a"
+    except Exception:
+        title = "n/a"
+    auth_cookie = any(c.name.upper().startswith(".ASPXAUTH") for c in session.cookies)
+    login_redirected = bool(response.url and "/Account/LogOn" in response.url)
+    snippet = (response.text or "").replace("\r", " ").replace("\n", " ")[:240]
+
+    # Check if we searched for common token field names
+    token_fields_searched = ["__RequestVerificationToken", "__RequestVerificationTokenWith"]
+    token_found_in_html = False
+    try:
+        for field_name in token_fields_searched:
+            if field_name in (response.text or ""):
+                token_found_in_html = True
+                break
+    except Exception:
+        pass
+
+    raise SystemExit(
+        f"CSRF token is MANDATORY but was not found on {context}. "
+        f"The pipeline will crash here to prevent 401 errors later. "
+        f"Diagnostics: status={response.status_code}, url={response.url}, "
+        f"login_redirected={login_redirected}, auth_cookie_present={auth_cookie}, "
+        f"content_type={response.headers.get('Content-Type')}, "
+        f"token_fields_searched={token_fields_searched}, "
+        f"token_field_found_in_html={token_found_in_html}, "
+        f"HTML title={title}. Body start: {snippet}"
+    )
+
 # --- HTTP resiliency ---
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -379,7 +440,7 @@ def _set_subsidiary_cookie(s: requests.Session, base_url: str, subsidiary_id: st
     except Exception:
         pass
 
-def aplicar_warmup(s: requests.Session, base_url: str, report_page_url: str, token: Optional[str],
+def aplicar_warmup(s: requests.Session, base_url: str, report_page_url: str, token: str,
                    subsidiary_id: str, start: date, end: date) -> None:
     """Execute the "Aplicar" warm-up sequence before exporting reports.
 
@@ -394,25 +455,30 @@ def aplicar_warmup(s: requests.Session, base_url: str, report_page_url: str, tok
         s: Authenticated requests session.
         base_url: Base URL of POS instance.
         report_page_url: URL of the report page (for Referer header).
-        token: CSRF token (optional, but recommended).
+        token: CSRF token (required).
         subsidiary_id: Branch/subsidiary ID.
         start: Start date for the report.
         end: End date for the report.
 
     Raises:
-        SystemExit: If authentication fails (401) or CSRF/policy blocks (400/403).
+        SystemExit: If token is missing/empty, authentication fails (401), or CSRF/policy blocks (400/403).
     """
+    if not token or not token.strip():
+        raise SystemExit("CSRF token is required for aplicar_warmup() but was None or empty. "
+                        "The pipeline cannot proceed without a valid CSRF token. "
+                        "Ensure require_csrf_token() is called before this function.")
+    
     ajax_headers = {
         "Origin": _origin_for(base_url),
         "Referer": report_page_url,
         "X-Requested-With": "XMLHttpRequest",
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         "Accept": "*/*",
+        "RequestVerificationToken": token,
     }
     params = {"subsidiaryId": str(subsidiary_id), "startDate": start.strftime("%Y-%m-%d"), "endDate": end.strftime("%Y-%m-%d")}
     body   = dict(params)
-    if token:
-        body["__RequestVerificationToken"] = token
+    body["__RequestVerificationToken"] = token
 
     # quick self-test then full batch; errors are raised for 400/401/403, others logged
     def post_endpoint(name: str):
@@ -475,9 +541,14 @@ def export_sales_report(
     report_page = f"{base_url}{REPORT_PAGE_PATH}"
     r = s.get(report_page)
     ensure_ok(r, "Failed to open report page")
-    token = get_csrf_from_html(r.text)
-    if not token:
-        logging.warning("CSRF token not detected; proceeding without it (may fail)")
+    token = require_csrf_token(
+        get_csrf_from_html(r.text),
+        context="Sales report page (Reports/ConsolidatedSalesMasterReport)",
+        response=r,
+        session=s,
+    )
+    # require_csrf_token() guarantees non-empty token (raises SystemExit if missing)
+    assert token and token.strip(), "Token must be non-empty after require_csrf_token()"
 
     # 2) Run the "Aplicar" warm-up set
     aplicar_warmup(s, base_url, report_page, token, subsidiary_id, start, end)
@@ -486,15 +557,15 @@ def export_sales_report(
     export_url = f"{base_url}/Reports/{endpoint}"
     params = {"subsidiaryId": str(subsidiary_id), "startDate": start.strftime("%Y-%m-%d"), "endDate": end.strftime("%Y-%m-%d")}
     body   = dict(params)
-    if token:
-        body["__RequestVerificationToken"] = token
     headers = {
         "Origin": _origin_for(base_url),
         "Referer": report_page,
         "X-Requested-With": "XMLHttpRequest",
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         "Accept": "*/*",
+        "RequestVerificationToken": token,
     }
+    body["__RequestVerificationToken"] = token
 
     r = s.post(export_url, params=params, data=body, headers=headers, allow_redirects=True, timeout=120)
     if r.status_code == 401:
@@ -563,7 +634,14 @@ def export_transfers_issued(
     page_url = f"{base_url}{INVENTORY_TRANSFERS_PAGE}"
     r = s.get(page_url)
     ensure_ok(r, "Failed to open Inventory ▸ Transfers page")
-    token = get_csrf_from_html(r.text)
+    token = require_csrf_token(
+        get_csrf_from_html(r.text),
+        context="Inventory ▸ Transfers page",
+        response=r,
+        session=s,
+    )
+    # require_csrf_token() guarantees non-empty token (raises SystemExit if missing)
+    assert token and token.strip(), "Token must be non-empty after require_csrf_token()"
 
     _set_subsidiary_cookie(s, base_url, subsidiary_id)
 
@@ -582,10 +660,9 @@ def export_transfers_issued(
         "Accept": "*/*",
         "Referer": page_url,
         "Origin": _origin_for(base_url),
+        "RequestVerificationToken": token,
     }
-    if token:
-        headers["RequestVerificationToken"] = token
-        form["__RequestVerificationToken"] = token
+    form["__RequestVerificationToken"] = token
 
     r = s.post(url, data=form, headers=headers, allow_redirects=True, timeout=120)
     if r.status_code == 401:
