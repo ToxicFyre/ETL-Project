@@ -12,7 +12,7 @@ Key utilities:
 - Column naming: convert to snake_case, handle duplicates
 
 Examples:
-    >>> from pos_etl.b_transform.ws_cleaning_utils import to_float, to_date, to_snake
+    >>> from pos_etl.b_transform.pos_cleaning_utils import to_float, to_date, to_snake
     >>> to_float("1,234.56")
     1234.56
     >>> to_date("2023-01-15")

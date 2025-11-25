@@ -19,9 +19,9 @@ Examples:
       --start 2025-09-08 --end 2025-09-14 -v
 
 Environment (optional):
-  WS_BASE=https://www.pos.net/POS.Web
-  WS_USER=your_user
-  WS_PASS=your_password
+  WS_BASE: Set in utils/secrets.env (see utils/secrets.env.example)
+  WS_USER: Set in utils/secrets.env
+  WS_PASS: Set in utils/secrets.env
   WS_SUCURSALES=/path/to/sucursales.json   # {"CEDIS": "5392", "CrediClub": "10075", ...}
   WS_TIMEOUT=60   # seconds
   WS_RETRIES=3
@@ -346,7 +346,7 @@ def _origin_for(base_url: str) -> str:
         base_url: Full URL string.
 
     Returns:
-        Origin string (e.g., "https://www.pos.net").
+        Origin string (e.g., from WS_BASE environment variable).
     """
     p = urlparse(base_url)
     return f"{p.scheme}://{p.netloc}"

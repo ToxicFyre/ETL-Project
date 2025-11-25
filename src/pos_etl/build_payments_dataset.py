@@ -400,7 +400,7 @@ def build_payments_dataset(
                     cmd_clean = [
                         python_exe,
                         "-m",
-                        "pos_etl.b_transform.pos_excel_payments_cleaner",
+                            "pos_etl.b_transform.pos_excel_payments_cleaner",
                         "--input-dir",
                         str(raw_payments_root),
                         "--recursive",
@@ -415,7 +415,7 @@ def build_payments_dataset(
                 cmd_clean = [
                     python_exe,
                     "-m",
-                    "pos_etl.b_transform.pos_excel_payments_cleaner",
+                            "pos_etl.b_transform.pos_excel_payments_cleaner",
                     "--input-dir",
                     str(raw_payments_root) if len(files_to_clean) == len(raw_files) else "<temp_dir>",
                     "--recursive",

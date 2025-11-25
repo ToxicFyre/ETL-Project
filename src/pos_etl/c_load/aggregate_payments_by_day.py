@@ -135,7 +135,7 @@ from typing import Iterable, List, Optional, Set
 import pandas as pd
 import requests
 
-from pos_etl.b_transform.ws_cleaning_utils import normalize_spanish_name
+from pos_etl.b_transform.pos_cleaning_utils import normalize_spanish_name
 
 
 # ------------------------------------------------------------

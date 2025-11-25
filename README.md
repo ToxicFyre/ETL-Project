@@ -5,7 +5,7 @@ A comprehensive ETL (Extract, Transform, Load) pipeline for downloading, cleanin
 ## Overview
 
 This project provides an automated pipeline to:
-- **Extract** sales and payment data from POS's HTTP API
+- **Extract** sales and payment data from POS HTTP API
 - **Transform** raw Excel files into clean, normalized CSV format
 - **Load** and aggregate data by various dimensions (ticket, group, day, etc.)
 - **Forecast** future payment trends using ARIMA time series models or naive last-week methods
@@ -87,12 +87,12 @@ The project follows a modular ETL architecture:
    
    Create a `.env` file or set environment variables:
    ```bash
-   # POS API credentials
+   # POS API credentials (set in utils/secrets.env)
    export WS_USER="your_email@example.com"
    export WS_PASS="your_password"
    
-   # Optional: Custom paths
-   export WS_BASE="https://www.pos.net/POS.Web"
+   # Optional: Custom paths (WS_BASE should be set in utils/secrets.env)
+   # See utils/secrets.env.example for configuration
    export WS_SUCURSALES="./utils/sucursales.json"
    export WS_TIMEOUT=60
    export WS_RETRIES=3
@@ -294,7 +294,7 @@ The pipeline automatically uses the correct code based on the date range being p
 |----------|-------------|----------|---------|
 | `WS_USER` | POS API username | Yes | - |
 | `WS_PASS` | POS API password | Yes | - |
-| `WS_BASE` | POS API base URL | No | `https://www.pos.net/POS.Web` |
+| `WS_BASE` | POS API base URL | No | Set in `utils/secrets.env` |
 | `WS_SUCURSALES` | Path to sucursales.json | No | `./utils/sucursales.json` |
 | `WS_TIMEOUT` | HTTP request timeout (seconds) | No | `60` |
 | `WS_RETRIES` | Number of retry attempts | No | `3` |
@@ -312,7 +312,7 @@ The pipeline automatically uses the correct code based on the date range being p
   - `pos_excel_sales_details_cleaner.py`: Cleans sales detail reports
   - `pos_excel_payments_cleaner.py`: Cleans payment reports
   - `pos_excel_transfer_cleaner.py`: Cleans transfer reports
-  - `ws_cleaning_utils.py`: Shared cleaning utilities
+  - `pos_cleaning_utils.py`: Shared cleaning utilities
 
 - **`c_load/`**: Data aggregation
   - `aggregate_sales_details_by_ticket.py`: Aggregates sales by ticket
