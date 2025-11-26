@@ -10,6 +10,7 @@ This module generates a 5-day forecast by:
 from __future__ import annotations
 
 import argparse
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -17,6 +18,11 @@ from typing import Dict, List, Optional, Tuple
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
+
+# Add src to path for imports
+src_dir = Path(__file__).resolve().parent.parent / "src"
+if str(src_dir) not in sys.path:
+    sys.path.insert(0, str(src_dir))
 
 from pos_etl import config
 from pos_etl.build_payments_dataset import build_payments_dataset

@@ -1,7 +1,5 @@
-from __future__ import annotations
 #!/usr/bin/env python3
-"""
-POS exporter — Sales (Detail/Consolidated) + Inventory ▸ Transfers ▸ Issued
+"""POS exporter — Sales (Detail/Consolidated) + Inventory ▸ Transfers ▸ Issued
 
 Implements the "Aplicar" handover you recorded: runs the batch of default POSTs,
 then calls the export endpoint. Works for both "Detail" and "Consolidated".
@@ -31,6 +29,7 @@ Notes:
 - CSRF token is auto-detected.
 - For Sales, the "Aplicar" sequence is posted before the export to match the browser.
 """
+from __future__ import annotations
 
 import argparse, base64, dataclasses, json, logging, os, re, sys
 from datetime import date, datetime
@@ -128,7 +127,7 @@ def load_sucursal_map() -> Dict[str, str]:
 
             return mapping
 
-        except Exception as e:
+        except (ValueError, json.JSONDecodeError, OSError, IOError) as e:
             logging.warning("Failed to load WS_SUCURSALES (%s): %s", path, e)
 
     # Fallback to in-code mapping if file/env is missing or invalid
@@ -225,7 +224,7 @@ def require_csrf_token(
     try:
         soup = BeautifulSoup(response.text, "html.parser")
         title = (soup.title.string or "").strip() if soup.title and soup.title.string else "n/a"
-    except Exception:
+    except (AttributeError, TypeError):
         title = "n/a"
     auth_cookie = any(c.name.upper().startswith(".ASPXAUTH") for c in session.cookies)
     login_redirected = bool(response.url and "/Account/LogOn" in response.url)
@@ -239,7 +238,7 @@ def require_csrf_token(
             if field_name in (response.text or ""):
                 token_found_in_html = True
                 break
-    except Exception:
+    except (AttributeError, TypeError):
         pass
 
     raise SystemExit(
@@ -437,7 +436,7 @@ def _set_subsidiary_cookie(s: requests.Session, base_url: str, subsidiary_id: st
         if dom:
             s.cookies.set("SubsidiaryId", str(subsidiary_id), domain=dom, path="/")
             logging.debug("Set cookie SubsidiaryId=%s for %s", subsidiary_id, dom)
-    except Exception:
+    except (AttributeError, ValueError, TypeError):
         pass
 
 def aplicar_warmup(s: requests.Session, base_url: str, report_page_url: str, token: str,
@@ -702,7 +701,7 @@ class Args:
     password: Optional[str]
     verbose: bool
 
-def build_out_name(kind: str, sucursal_name: str, start: date, end: date, suggested: str) -> str:
+def build_out_name(kind: str, sucursal_name: str, start: date, end: date, _suggested: str) -> str:
     """Build output filename for downloaded report.
 
     Creates a standardized filename: {kind}_{sucursal_slug}_{start}_{end}.xlsx
@@ -712,7 +711,7 @@ def build_out_name(kind: str, sucursal_name: str, start: date, end: date, sugges
         sucursal_name: Branch name (will be slugified).
         start: Start date.
         end: End date.
-        suggested: Suggested filename from API (unused, kept for compatibility).
+        _suggested: Suggested filename from API (unused, kept for compatibility).
 
     Returns:
         Filename string with .xlsx extension.
